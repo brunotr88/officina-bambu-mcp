@@ -36,7 +36,7 @@ def _cpu_seconds_windows(pid):
 
 def _cpu_seconds(pid):
     """CPU time a process has used so far (s), or None when it cannot be read."""
-    if studio.WSL:
+    if studio.windows_app():
         return None                 # only the WSL side of a Windows program is visible, and it does no work
     if os.name == "nt":
         try:
@@ -60,10 +60,14 @@ def _cpu_seconds(pid):
         return None
 
 
+WSL_LIMIT_S = 900.0   # there a stuck program cannot be told from a working one: a shorter limit instead
+
+
 def run(cmd, timeout):
     """(return code, output) of a Bambu Studio command line. It is stopped, with SliceError, when it runs past
     `timeout` seconds or uses no CPU for STALL_S: a stuck command-line Bambu Studio also keeps the app from
     opening files, because macOS takes it for the running app."""
+    timeout = min(timeout, WSL_LIMIT_S) if studio.windows_app() else timeout
     with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as log:
         p = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         start = idle_since = time.time()

@@ -420,7 +420,142 @@ def test_configuration_with_a_checksum_line(tmp_path, monkeypatch):
 def test_paths_for_a_windows_program(monkeypatch):
     monkeypatch.setattr(studio, "WSL", True)
     monkeypatch.setenv("BAMBU_STUDIO_EXE", "/mnt/c/x/bambu-studio.exe")
-    monkeypatch.setattr(studio.subprocess, "run", lambda cmd, **k: type("R", (), {"stdout": "C:\\" + cmd[-1][7:] + "\n"}))
+    monkeypatch.setattr(studio.subprocess, "run", lambda cmd, **k: type("R", (), {
+        "stdout": ("C:\\" + cmd[-1][7:] + "\n").encode(), "returncode": 0}))
     assert studio.native_path("/mnt/c/a b.3mf") == "C:\\a b.3mf" and studio.native_path("--slice") == "--slice"
     monkeypatch.setenv("BAMBU_STUDIO_EXE", "/usr/bin/bambu-studio")
     assert studio.native_path("/mnt/c/a b.3mf") == "/mnt/c/a b.3mf"
+
+
+# ---------------------------------------------------------------- found by the review before the first release
+def test_helper_programs_never_get_our_stdin(monkeypatch):
+    """stdin is the MCP channel: a Windows program started from WSL would eat the requests waiting there."""
+    seen = []
+
+    def run(cmd, **k):
+        seen.append((cmd[0], k.get("stdin")))
+        return type("R", (), {"stdout": "bambu-studio.exe Niccol\u00f2 \x95".encode("cp1252", "replace"), "returncode": 0})
+    monkeypatch.setattr(studio, "WSL", True)
+    monkeypatch.setattr(studio.subprocess, "run", run)
+    monkeypatch.setattr(studio, "_found", {})
+    monkeypatch.setenv("BAMBU_STUDIO_EXE", "/mnt/c/x/bambu-studio.exe")
+    assert studio.is_running()                                          # and text that is not UTF-8 is no problem
+    studio.version(), studio.bambu_connect(), studio.documents_dir()
+    assert len(seen) >= 5 and all(s == subprocess.DEVNULL for _, s in seen)
+
+
+def test_a_failed_answer_of_windows_is_asked_again(monkeypatch):
+    answers = [OSError(), "C:\\Users\\x", "/mnt/c/Users/x"]
+
+    def run(cmd, **k):
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return type("R", (), {"stdout": a.encode(), "returncode": 0})
+    monkeypatch.setattr(studio, "WSL", True)
+    monkeypatch.setattr(studio, "_found", {})
+    monkeypatch.setattr(studio.subprocess, "run", run)
+    monkeypatch.setenv("BAMBU_STUDIO_EXE", "/mnt/c/x/bambu-studio.exe")
+    assert studio._windows_env("USERPROFILE") is None
+    assert studio._windows_env("USERPROFILE") == "/mnt/c/Users/x"
+    monkeypatch.setenv("BAMBU_STUDIO_EXE", "/opt/BambuStudio.AppImage")     # the Linux program inside WSL
+    assert studio._windows_env("USERPROFILE") is None
+
+
+def test_powershell_strings():
+    assert studio._quoted("a'b\u2019c") == "'a''b\u2019\u2019c'"
+
+
+@needs_bambu
+def test_nothing_changes_after_any_error(tmp_path, monkeypatch):
+    monkeypatch.setenv("UBMCP_DIR", str(tmp_path))
+    s.new_project("p", "X2D", filaments=[{"preset": "Bambu PLA Basic", "color": c} for c in ("#FF0000", "#00FF00", "#0000FF")])
+    real = s._set
+
+    def broken(pr, key, *a):
+        if key == "top_shell_layers":
+            raise IndexError("boom")
+        return real(pr, key, *a)
+    monkeypatch.setattr(s, "_set", broken)
+    with pytest.raises(ToolError):
+        s.change_settings({"wall_loops": "7", "top_shell_layers": "5"})
+    assert s.P().overrides.get("wall_loops") is None
+    monkeypatch.setattr(s, "_set", real)
+    s.change_settings({"nozzle_temperature": "231"}, slot=3)
+    before = s.P().slot_values("nozzle_temperature")
+    s.change_settings({"nozzle_temperature": "232"}, slot=1)
+    s.change_settings({"nozzle_temperature": None}, slot=1)
+    assert s.P().slot_values("nozzle_temperature") == before and before[2] == "231"
+
+
+@needs_bambu
+def test_changing_one_slot_keeps_the_variants_of_the_others():
+    p = Project("n", "X2D", filaments=[("Bambu PLA Basic", "#FF0000"), ("Bambu PLA Basic", "#00FF00")])
+    key = "filament_max_volumetric_speed"
+    cfg = p.config()
+    before, rows = cfg[key], cfg["filament_self_index"]
+    assert len(set(before)) > 1                                         # the presets differ by nozzle
+    first = p.slot_values(key)
+    p.overrides[key] = ["9", first[1]]
+    after = p.config()[key]
+    assert [a for a, r in zip(after, rows, strict=True) if r == "1"] == ["9"] * rows.count("1")
+    assert [a for a, r in zip(after, rows, strict=True) if r == "2"] == [b for b, r in zip(before, rows, strict=True) if r == "2"]
+
+
+@needs_bambu
+def test_wrong_nozzles_change_nothing_and_the_others_stay(tmp_path, monkeypatch):
+    monkeypatch.setenv("UBMCP_DIR", str(tmp_path))
+    s.new_project("p", "X2D", filaments=[{"preset": "Bambu PLA Basic", "color": c} for c in ("#FF0000", "#00FF00", "#0000FF")])
+    plate = s.P().plates[0]
+    plate.nozzle_mode, plate.nozzles = "Manual", [2, 1, 1]
+    for wrong in ({"1": 3}, {}):
+        with pytest.raises(ToolError):
+            s.set_filament_nozzle(wrong)
+    assert plate.nozzles == [2, 1, 1]
+    assert s.set_filament_nozzle({"3": 2})["plates_with_their_own_choice"] == [1]
+    assert plate.nozzles == [2, 1, 2] and s.P().nozzle_map()[1] == [1, 1, 2]
+
+
+@needs_bambu
+def test_a_new_process_keeps_the_nozzles_and_a_new_printer_fits_the_values():
+    p = Project("n", "X2D", filaments=[("Bambu PLA Basic", "#FF0000"), ("Bambu PLA Basic", "#00FF00")])
+    p.nozzles, p.nozzle_mode = {1: 1, 2: 2}, "Manual"
+    p.plates[0].tower = (10.0, 20.0)
+    p.set_printer("X2D", "0.20mm High Quality @BBL X2D")
+    assert p.nozzle_map()[1] == [1, 2] and p.plates[0].tower == (10.0, 20.0) and "High Quality" in p.process
+    size = len(p.config()["outer_wall_speed"])
+    p.overrides["outer_wall_speed"] = ["60"] * size
+    p.overrides["inner_wall_speed"] = ["60"] * (size - 1) + ["70"]
+    p.set_printer("P1S")
+    assert set(p.config()["outer_wall_speed"]) == {"60"}
+    assert len(p.config()["outer_wall_speed"]) == len(presets.settings("process", p.process)["outer_wall_speed"])
+    assert "inner_wall_speed" not in p.overrides and any("inner_wall_speed" in w for w in p.warnings)
+
+
+@pytest.mark.parametrize("value", ["1e3", "1_000", ["5"], None])
+def test_only_plain_values(small_catalog, value):
+    with pytest.raises(ValueError):
+        catalog.check("wall_loops", value)
+
+
+def test_a_source_that_is_not_understood(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setenv("UBMCP_CATALOG", "on")
+    monkeypatch.setenv("UBMCP_CACHE", str(tmp_path))
+    (tmp_path / "parameters-v1.json").write_text('["not what is expected"]')
+    monkeypatch.setattr(catalog, "_download", lambda t: calls.append(t) or {"config": "", "preset": "", "tab": ""})
+    monkeypatch.setattr(catalog, "_tag", lambda: "v1")
+    monkeypatch.setitem(catalog._failed, "at", -1e9)
+    catalog.load.cache_clear()
+    assert catalog.get("wall_loops") is None and catalog.get("wall_loops") is None and calls == ["v1", "master"]
+
+
+def test_private_names_in_any_form():
+    flat = printer.flatten({"SN": 1, "dry_sn": 2, "lan_task_id": 3, "a": {"Tray_UUID": 4}, "design_name": 5, "snow": 6})
+    assert flat == {"design_name": 5, "snow": 6}
+
+
+def test_ams_moves_are_refused_with_two_nozzles(x2d, monkeypatch):
+    monkeypatch.setattr(printer, "status", lambda *a, **k: (x2d, "SERIAL0001"))
+    with pytest.raises(ToolError, match="two-nozzle"):
+        s.ams_unload()

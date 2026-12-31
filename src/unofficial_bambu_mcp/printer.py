@@ -308,8 +308,8 @@ def fetch_report(ip, serial, code, timeout=12.0):
 
 
 # ---------------------------------------------------------------- report -> summary
-PRIVATE = re.compile(r"(^|\.)(sn|dev_id|tag_uid|tray_uuid|ip|mask|rtsp_url|url|task_id|subtask_id|project_id|profile_id|"
-                     r"design_id|job_id|user_id|uid|ssid|mac)(\.|$)")
+PRIVATE = re.compile(r"(^|\.)(?:\w*_)?(sn|serial|dev_id|tag_uid|tray_uuid|ip|mask|rtsp_url|url|task_id|subtask_id|project_id|profile_id|"
+                     r"design_id|job_id|user_id|uid|ssid|mac)(\.|$)", re.I)
 
 
 def flatten(rep):

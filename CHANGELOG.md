@@ -22,6 +22,8 @@ Changed
 - Commands that change the printer, and the Bambu account, are off unless turned on in the configuration.
 - The printer's certificate is checked before the access code is sent.
 - A direct start of a print is refused on two-nozzle printers. `post_process` of opened files is left out.
+- Changing a filament parameter of one slot keeps the values per nozzle of the other slots; changing only the process
+  keeps purge volumes and prime tower; values per nozzle are fitted to a new printer.
 
 ## From unofficial-bambu-mcp, after 0.3.0
 

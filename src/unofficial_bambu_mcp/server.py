@@ -1296,7 +1296,7 @@ def change_settings(settings: dict, slot: int = 0, nozzle: int = 0) -> dict:
     """Change several parameters of the project at once, e.g. {"wall_loops": "5", "sparse_infill_density": "40%"}.
     slot: for filament parameters, the filament slot (0 = all). nozzle: 1 = left, 2 = right, 0 = both, as in
     set_setting. All or nothing: with one wrong key or value nothing changes and the answer says what is accepted.
-    null puts a parameter back to its preset value."""
+    null puts a parameter back to its preset value (of that slot only, with slot)."""
     if not settings:
         raise ValueError('give the settings, e.g. {"wall_loops": "5"}')
     pr = P(True)
@@ -1306,7 +1306,12 @@ def change_settings(settings: dict, slot: int = 0, nozzle: int = 0) -> dict:
             if v is None:
                 if k not in pr.config():
                     raise _unknown(k, pr.config())
-                pr.overrides.pop(k, None)
+                own = pr.overrides.pop(k, None)
+                if slot and own is not None and pr.key_kind(k) == "filament":
+                    preset = pr.slot_values(k)
+                    if not 1 <= slot <= len(preset):
+                        raise ValueError(f"slot must be 1..{len(preset)}")
+                    pr.overrides[k] = [p if i == slot - 1 else o for i, (o, p) in enumerate(zip(own, preset, strict=True))]
                 res[k] = {"value": _compact(pr.config().get(k)), "back_to_preset": True}
                 continue
             r = _set(pr, k, v, slot, nozzle)
@@ -1314,6 +1319,9 @@ def change_settings(settings: dict, slot: int = 0, nozzle: int = 0) -> dict:
                       **{x: r[x] for x in ("warning", "pressure_advance_note") if x in r}}
         except ValueError as e:
             errors.append(str(e))
+        except Exception:
+            pr.overrides = before
+            raise
     if errors:
         pr.overrides = before
         raise ValueError("nothing was changed. " + " | ".join(errors))
@@ -1330,21 +1338,31 @@ def set_filament_nozzle(nozzles: dict[str, int] | None = None, automatic: bool =
     if pr.info["extruders"] < 2:
         raise ValueError(f"{pr.machine} has one nozzle")
     n = len(pr.filaments)
-    for pl in pr.plates:
-        pl.nozzle_mode, pl.nozzles = None, None
     if automatic:
+        for pl in pr.plates:
+            pl.nozzle_mode, pl.nozzles = None, None
         pr.nozzle_mode = AUTO_NOZZLE
     else:
-        new = dict(enumerate(pr.nozzle_map()[1], start=1))
-        for k, v in (nozzles or {}).items():
+        if not nozzles:
+            raise ValueError('give the nozzles, e.g. {"1": 1, "2": 2}, or automatic=True')
+        wanted = {}
+        for k, v in nozzles.items():
             if not str(k).isdigit() or not 1 <= int(k) <= n or v not in (1, 2):
                 raise ValueError(f"nozzles is {{slot 1..{n}: 1 (left) or 2 (right)}}: got {k}: {v}")
-            new[int(k)] = v
-        pr.nozzles, pr.nozzle_mode = new, "Manual"
+            wanted[int(k)] = v
+        for pl in pr.plates:                         # a plate with its own choice keeps it for the other slots
+            if pl.nozzle_mode:
+                pl.nozzles = [wanted.get(i, x) for i, x in enumerate(pr.nozzle_map(pl)[1], start=1)]
+                pl.nozzle_mode = "Manual"
+        pr.nozzles = {**dict(enumerate(pr.nozzle_map()[1], start=1)), **wanted}
+        pr.nozzle_mode = "Manual"
     mode, chosen = pr.nozzle_map()
     res = {"mode": "by hand" if mode in MANUAL_NOZZLES else "automatic"}
     if mode in MANUAL_NOZZLES:
         res["nozzles"] = {f"filament {i + 1}": NOZZLE_NAMES[x] for i, x in enumerate(chosen)}
+        own = [i for i, pl in enumerate(pr.plates, start=1) if pl.nozzle_mode and pr.nozzle_map(pl)[1] != chosen]
+        if own:
+            res["plates_with_their_own_choice"] = own
         out = pr.out_of_nozzle_reach()
         if out:
             res["warning"] = f"outside the area the right or left nozzle reaches: {out}: move them (see arrange, move_object)"
@@ -1385,6 +1403,8 @@ def _set(pr, key, value, slot=0, nozzle=0):
         raise _unknown(key, cfg)
     value = catalog.check(key, value)
     cur = pr.slot_values(key, cfg) if kind == "filament" else cfg.get(key)
+    if kind == "filament" and isinstance(cur, list) and 0 < len(cur) < len(pr.filaments):
+        cur = (cur * len(pr.filaments))[:len(pr.filaments)]
     if cur is None:                              # newer than the presets: the project gets it as Bambu Studio writes it
         kind_of_value = (catalog.get(key) or {}).get("type", "")
         n = len(pr.filaments) if kind == "filament" else 1
@@ -1723,6 +1743,9 @@ def reprint_objects(objects: list[str], brim: bool = True, name: str = "", slice
     t.flush_set, t.flush_multiplier = dict(pr.flush_set), pr.flush_multiplier
     t.flush_second, t.flush_multiplier_second = dict(pr.flush_second), pr.flush_multiplier_second
     t.nozzles, t.nozzle_mode = dict(pr.nozzles), pr.nozzle_mode
+    for pl in pr.plates:                             # the nozzles of the plates the objects come from
+        if pl.nozzle_mode and any(o is x for o in picked for x in pl.objects):
+            t.nozzle_mode, t.nozzles = pl.nozzle_mode, dict(enumerate(pr.nozzle_map(pl)[1], start=1))
     for o in picked:
         c = copy.deepcopy(o)
         c.uid = None
@@ -1937,6 +1960,9 @@ def skip_objects(ids: list[int], confirm: str = "") -> dict:
 def _ams_step(slot, confirm, code, label):
     rep, _ = printer.status(max_age=0)
     st = printer.summarize(rep)
+    if st.get("nozzles"):
+        raise ValueError("loading and unloading from here is not supported on two-nozzle printers: use the printer's "
+                         "screen, Bambu Handy or Bambu Studio")
     why = lan.check_ams_change(rep, slot)
     if confirm.strip() != code or why:
         tray = next((t for t in st.get("ams_trays", []) if t["slot"] == slot), None) if slot else None

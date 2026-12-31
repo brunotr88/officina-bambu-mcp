@@ -6,6 +6,7 @@ cache; nothing of it ships with this package. Names in other languages come from
 Without the catalog (no network the first time) everything else works, only names, limits and choices are not known.
 """
 import gettext
+import http.client
 import json
 import os
 import re
@@ -32,6 +33,7 @@ class CatalogError(RuntimeError):
     pass
 
 
+FEWEST = 300                                      # parameters: with fewer the source was not understood
 RETRY_S = 600.0                                   # after a failed download, before trying again
 _failed = {"at": -RETRY_S, "why": ""}
 
@@ -191,9 +193,9 @@ def load():
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
-        if data.get("format") == FORMAT:
+        if data["format"] == FORMAT and isinstance(data["parameters"], dict) and len(data["parameters"]) >= FEWEST:
             return data
-    except (OSError, ValueError):
+    except (OSError, ValueError, KeyError, TypeError):
         pass
     if os.environ.get("UBMCP_CATALOG", "").lower() in ("off", "false", "0"):
         raise CatalogError("the parameter descriptions are turned off (UBMCP_CATALOG)")
@@ -203,19 +205,23 @@ def load():
     for t in [tag, "master"] if tag else ["master"]:
         try:
             src = _download(t)
-        except OSError as e:
+            params = parse(src["config"], src["preset"], src["tab"])
+        except (OSError, http.client.HTTPException, ValueError, LookupError, AttributeError) as e:
             error = e
             continue
-        params = parse(src["config"], src["preset"], src["tab"])
-        if len(params) < 300:
-            raise CatalogError(f"the source of Bambu Studio {t} could not be read: only {len(params)} parameters found")
+        if len(params) < FEWEST:
+            error = f"the source of version {t} was not understood"
+            continue
         data = {"format": FORMAT, "version": t, "parameters": params}
         if t == tag or not tag:
-            os.makedirs(studio.cache_dir(), exist_ok=True)
-            tmp = f"{path}.{os.getpid()}.tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False)
-            os.replace(tmp, path)
+            try:
+                os.makedirs(studio.cache_dir(), exist_ok=True)
+                tmp = f"{path}.{os.getpid()}.tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(data, f, ensure_ascii=False)
+                os.replace(tmp, path)
+            except OSError:
+                pass                              # only slower: it is downloaded again next time
         return data
     _failed.update(at=time.monotonic(), why=f"the parameter descriptions could not be downloaded from GitHub ({error})")
     raise CatalogError(_failed["why"])
@@ -234,8 +240,15 @@ def get(key):
 
 
 # ---------------------------------------------------------------- language
+_app_language = {"at": -1e9, "is": "en"}
+
+
 def language():
-    lang = os.environ.get("UBMCP_LANGUAGE") or studio.app_config().get("app", {}).get("language") or "en"
+    lang = os.environ.get("UBMCP_LANGUAGE")
+    if not lang:
+        if time.monotonic() - _app_language["at"] > 30:       # asked for every text: not read from disk every time
+            _app_language.update({"at": time.monotonic(), "is": studio.app_config().get("app", {}).get("language") or "en"})
+        lang = _app_language["is"]
     return str(lang).replace("-", "_")
 
 
@@ -304,6 +317,8 @@ def check(key, value):
     """The value as Bambu Studio writes it. ValueError, with what is accepted, when it is wrong. A key or a limit
     the catalog does not know is not an error here."""
     d = get(key)
+    if isinstance(value, (list, dict, tuple)) or value is None:
+        raise ValueError(f"'{key}' takes one value, not {type(value).__name__}")
     value = {True: "1", False: "0"}.get(value, value) if isinstance(value, bool) else value
     value = f"{value:g}" if isinstance(value, float) else str(value)
     if d is None:
@@ -329,11 +344,9 @@ def check(key, value):
         percent = value.strip().endswith("%")
         if percent and "Percent" not in kind:
             raise ValueError(f"'{key}' is a number{' in ' + d['unit'] if d.get('unit') else ''}, not a percentage")
-        try:
-            x = float(value.strip().rstrip("%"))
-        except ValueError:
-            raise ValueError(f"'{key}' must be a number, not '{value}'") from None
-        if x != x or x in (float("inf"), float("-inf")):
+        plain = re.fullmatch(r"([+-]?(?:\d+\.?\d*|\.\d+))%?", value.strip())
+        x = float(plain.group(1)) if plain else 0.0
+        if not plain:
             raise ValueError(f"'{key}' must be a number, not '{value}'")
         if kind.startswith("Int") and x != int(x):
             raise ValueError(f"'{key}' must be a whole number, not '{value}'")

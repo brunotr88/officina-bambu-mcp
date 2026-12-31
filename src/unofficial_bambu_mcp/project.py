@@ -148,15 +148,39 @@ class Project:
         """Switch printer; filament presets are swapped for the same filament on the new printer."""
         old = self.machine
         self.machine = presets.machine_name(printer)
+        if self.machine == old:                      # only the process changes: nozzles, purge and tower stay
+            self.process = process or self.process
+            self._refit_overrides()
+            return old
         self.process = process or self.info["default_process"]
         self.filaments = [(presets.filament_for(n, self.machine), c) for n, c in self.filaments]
         self.overrides = {k: v for k, v in self.overrides.items() if not k.startswith("wipe_tower")}
+        self._refit_overrides()
         self.nozzles, self.nozzle_mode = {}, None
         self.flush_second, self.flush_multiplier_second = {}, None
         for pl in self.plates:
             pl.tower = None
             pl.nozzles, pl.nozzle_mode = None, None
         return old
+
+    def _refit_overrides(self):
+        """Changed values that are one per nozzle variant get as many as the new preset has. When they were not all
+        the same they cannot be carried over: the preset's come back, with a warning."""
+        now = {**presets.settings("machine", self.machine), **presets.settings("process", self.process)}
+        lost = []
+        for k, v in list(self.overrides.items()):
+            ref = now.get(k)
+            if self.key_kind(k) not in ("process", "machine") or not isinstance(v, list) or not isinstance(ref, list) \
+                    or not v or len(v) == len(ref):
+                continue
+            if all(x == v[0] for x in v):
+                self.overrides[k] = [v[0]] * len(ref)
+            else:
+                del self.overrides[k]
+                lost.append(k)
+        if lost:
+            self.warnings.append("changed values that differed by nozzle do not fit the new printer and follow its "
+                                 f"preset: {', '.join(lost)}")
 
     # ------------------------------------------------------------ nozzles
     @property
@@ -404,7 +428,7 @@ class Project:
         diff_p, diff_f, diff_m = [], [[] for _ in range(n)], []
         for k, v in self.overrides.items():
             if spread and k in spread[0] and isinstance(v, list) and len(v) == n:
-                v = [x for x, k_var in zip(v, spread[1], strict=True) for _ in range(k_var)]   # each slot's variants
+                v = self._per_variant(v, cfg[k], spread[1])
             cfg[k] = v
             kind = self.key_kind(k)
             if kind == "filament":
@@ -417,6 +441,17 @@ class Project:
         cfg["different_settings_to_system"] = [";".join(sorted(diff_p))] + [";".join(sorted(d)) for d in diff_f] + [
             ";".join(sorted(diff_m))]
         return cfg
+
+    @staticmethod
+    def _per_variant(values, preset, counts):
+        """One value per slot -> one per nozzle variant of each slot. A slot whose value is still the preset's keeps the
+        preset's variants, which can differ (the X2D's Bowden nozzle has other speeds and temperatures)."""
+        out, at = [], 0
+        for x, count in zip(values, counts, strict=True):
+            own = preset[at:at + count]
+            out += own if own and own[0] == x else [x] * count
+            at += count
+        return out
 
     def slot_values(self, key, cfg=None):
         """A filament setting with one value per slot. On two-nozzle printers the project keeps every extruder

@@ -14,7 +14,9 @@ Here is everything it touches.
 - **The printer is recognized first.** On every connection (status, camera, SD card) the certificate must be signed by
   Bambu Lab, with the root certificates of your Bambu Studio, and carry the serial number of your printer, before the
   access code is sent. `UBMCP_TLS_VERIFY=false` turns this off.
-- **Left out of the answers:** serial numbers, spool ids, network addresses and camera links.
+- **Left out of `printer_data`:** serial numbers, spool and account ids, network addresses and camera links. The name of
+  the job is shown. `printer_status` shows the last four characters of the serial number, and the message "several
+  devices answer" lists their local addresses, to tell which one is the printer.
 - **The LAN access code** is read from Bambu Studio's `BambuStudio.conf` (or `BAMBU_PRINTER_ACCESS_CODE`) at the
   moment of the connection. It is never returned to the assistant, logged or written anywhere.
 - **The only cache** is `~/.config/officina-bambu-mcp/printers.json`: serial number → IP address, so the printer
