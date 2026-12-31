@@ -368,6 +368,7 @@ def _serve(folder, got):
             conn.settimeout(5)
             with ctx.wrap_socket(conn, server_side=True) as c:
                 got.append(c.recv(100))
+                c.sendall(b"ok")
         except OSError:
             got.append(b"")
         finally:
@@ -386,6 +387,7 @@ def test_access_code_goes_only_to_the_right_printer(tmp_path, monkeypatch):
     port, t = _serve(tmp_path, got)
     with tls.wrap(socket.create_connection(("127.0.0.1", port)), "SERIAL0001") as c:
         c.sendall(b"secret")
+        assert c.recv(2) == b"ok"                                       # closing earlier resets the connection on Windows
     t.join(5)
     assert got == [b"secret"]
     got.clear()                                                         # another serial number: nothing is sent

@@ -6,8 +6,9 @@ on:
   push:
     branches: [main]
 env:
-  STUDIO_TAG: v02.08.02.61
-  STUDIO_BUILD: "20260820225108"
+  STUDIO_TAG: v02.09.02.65
+  STUDIO_BUILD_WINDOWS: "20261207204539"
+  STUDIO_BUILD_LINUX: "20261208142859"
 jobs:
   windows:
     runs-on: windows-latest
@@ -20,7 +21,7 @@ jobs:
         shell: pwsh
         run: |
           $v = "${env:STUDIO_TAG}".TrimStart("v")
-          $url = "https://github.com/bambulab/BambuStudio/releases/download/${env:STUDIO_TAG}/Bambu_Studio_win-${env:STUDIO_TAG}-${env:STUDIO_BUILD}.zip"
+          $url = "https://github.com/bambulab/BambuStudio/releases/download/${env:STUDIO_TAG}/Bambu_Studio_${env:STUDIO_TAG}-${env:STUDIO_BUILD_WINDOWS}.zip"
           Invoke-WebRequest $url -OutFile studio.zip
           Expand-Archive studio.zip -DestinationPath "$env:RUNNER_TEMP\studio"
           $exe = Get-ChildItem "$env:RUNNER_TEMP\studio" -Recurse -Filter bambu-studio.exe | Select-Object -First 1
@@ -49,7 +50,7 @@ jobs:
           python-version: "3.12"
       - name: Bambu Studio (AppImage, extracted)
         run: |
-          url="https://github.com/bambulab/BambuStudio/releases/download/${STUDIO_TAG}/BambuStudio_ubuntu24.04-${STUDIO_TAG}-${STUDIO_BUILD}.AppImage"
+          url="https://github.com/bambulab/BambuStudio/releases/download/${STUDIO_TAG}/BambuStudio_ubuntu24.04-${STUDIO_TAG}-${STUDIO_BUILD_LINUX}.AppImage"
           curl -sL -o studio.AppImage "$url" && chmod +x studio.AppImage
           ./studio.AppImage --appimage-extract > /dev/null
           exe=$(find "$PWD/squashfs-root" -name bambu-studio -type f | head -1)
