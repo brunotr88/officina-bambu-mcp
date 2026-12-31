@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1 - 2026-12-31
+
+- Python 3.11 or newer and Pillow 13 or newer: Pillow 12, the last for Python 3.10, has known vulnerabilities.
+
 ## 0.4.0 - 2026-12-31, first version of officina-bambu-mcp
 
 Based on unofficial-bambu-mcp at commit 980087b (its unreleased changes are listed below).

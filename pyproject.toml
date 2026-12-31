@@ -1,9 +1,9 @@
 [project]
 name = "officina-bambu-mcp"
-version = "0.4.0"
+version = "0.4.1"
 description = "Unofficial MCP server for Bambu Studio and Bambu Lab printers: every slicing parameter, two-nozzle printers (X2D), read-only printer data, Windows and WSL."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 authors = [{ name = "Daniele Finocchiaro" }, { name = "Bruno Truant" }]
 keywords = ["mcp", "bambu lab", "bambu studio", "3d printing", "3mf", "slicer", "claude", "calibration"]
@@ -15,7 +15,6 @@ classifiers = [
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -25,7 +24,7 @@ classifiers = [
 dependencies = [
     "mcp>=2.0",
     "numpy>=1.24",
-    "pillow>=10",
+    "pillow>=13",
     "shapely>=2.0",
     "manifold3d>=2.4,<4",
     "fonttools>=4.40",
@@ -54,7 +53,7 @@ dev = ["pytest>=8", "ruff>=0.6"]
 
 [tool.ruff]
 line-length = 140
-target-version = "py310"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B"]

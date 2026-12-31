@@ -367,8 +367,10 @@ def _serve(folder, got):
             conn, _ = srv.accept()
             conn.settimeout(5)
             with ctx.wrap_socket(conn, server_side=True) as c:
-                got.append(c.recv(100))
-                c.sendall(b"ok")
+                data = c.recv(100)
+                if data:
+                    c.sendall(b"ok")
+                got.append(data)
         except OSError:
             got.append(b"")
         finally:
@@ -421,6 +423,7 @@ def test_configuration_with_a_checksum_line(tmp_path, monkeypatch):
 
 def test_paths_for_a_windows_program(monkeypatch):
     monkeypatch.setattr(studio, "WSL", True)
+    monkeypatch.setattr(studio, "SYSTEM", "Linux")
     monkeypatch.setenv("BAMBU_STUDIO_EXE", "/mnt/c/x/bambu-studio.exe")
     monkeypatch.setattr(studio.subprocess, "run", lambda cmd, **k: type("R", (), {
         "stdout": ("C:\\" + cmd[-1][7:] + "\n").encode(), "returncode": 0}))
@@ -438,6 +441,7 @@ def test_helper_programs_never_get_our_stdin(monkeypatch):
         seen.append((cmd[0], k.get("stdin")))
         return type("R", (), {"stdout": "bambu-studio.exe Niccol\u00f2 \x95".encode("cp1252", "replace"), "returncode": 0})
     monkeypatch.setattr(studio, "WSL", True)
+    monkeypatch.setattr(studio, "SYSTEM", "Linux")
     monkeypatch.setattr(studio.subprocess, "run", run)
     monkeypatch.setattr(studio, "_found", {})
     monkeypatch.setenv("BAMBU_STUDIO_EXE", "/mnt/c/x/bambu-studio.exe")
@@ -455,6 +459,7 @@ def test_a_failed_answer_of_windows_is_asked_again(monkeypatch):
             raise a
         return type("R", (), {"stdout": a.encode(), "returncode": 0})
     monkeypatch.setattr(studio, "WSL", True)
+    monkeypatch.setattr(studio, "SYSTEM", "Linux")
     monkeypatch.setattr(studio, "_found", {})
     monkeypatch.setattr(studio.subprocess, "run", run)
     monkeypatch.setenv("BAMBU_STUDIO_EXE", "/mnt/c/x/bambu-studio.exe")

@@ -30,13 +30,13 @@ prints. All tools: [docs/TOOLS.md](docs/TOOLS.md).
 
 ## Install
 
-You need [uv](https://docs.astral.sh/uv/) and Bambu Studio.
+You need [uv](https://docs.astral.sh/uv/) and Bambu Studio (uv brings Python 3.11 or newer).
 
 ```bash
-claude mcp add bambu -- uvx --from git+https://github.com/brunotr88/officina-bambu-mcp@v0.4.0 officina-bambu-mcp
+claude mcp add bambu -- uvx --from git+https://github.com/brunotr88/officina-bambu-mcp@v0.4.1 officina-bambu-mcp
 ```
 
-Other clients: command `uvx`, arguments `--from`, `git+https://github.com/brunotr88/officina-bambu-mcp@v0.4.0`,
+Other clients: command `uvx`, arguments `--from`, `git+https://github.com/brunotr88/officina-bambu-mcp@v0.4.1`,
 `officina-bambu-mcp`. Then ask: *"Which Bambu Studio do I have, and how many parameters does it have?"*
 
 To read the printer, add it once in Bambu Studio: the server uses the LAN access code saved there. No Developer Mode,
