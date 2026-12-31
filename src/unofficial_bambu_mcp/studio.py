@@ -6,13 +6,51 @@ Everything can be overridden with environment variables:
   BAMBU_STUDIO_RESOURCES  Bambu Studio resources folder (the one with profiles/), if not next to the program
 """
 import glob
+import hashlib
 import json
 import os
 import platform
 import shutil
 import subprocess
+import tempfile
+from functools import lru_cache
 
 SYSTEM = platform.system()  # Darwin | Windows | Linux
+# Linux inside Windows: Bambu Studio is the Windows program, so it gets Windows paths and its folders are under /mnt
+WSL = SYSTEM == "Linux" and "microsoft" in platform.release().lower()
+
+
+@lru_cache(maxsize=8)
+def _windows_env(name):
+    """A Windows environment variable with a folder, as a WSL path. None outside WSL or when it cannot be read."""
+    if not WSL:
+        return None
+    try:
+        out = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", f"$env:{name}"],
+                             capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL).stdout.strip()
+        if not out:
+            return None
+        return subprocess.run(["wslpath", "-u", out], capture_output=True, text=True, timeout=5).stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def native_path(path):
+    """The path as the Bambu Studio program wants it: a Windows path when it is called from WSL."""
+    if not (WSL and str(executable() or "").lower().endswith(".exe") and str(path).startswith("/")):
+        return path
+    return subprocess.run(["wslpath", "-w", path], capture_output=True, text=True, timeout=5, check=True).stdout.strip()
+
+
+def temp_dir():
+    """A new folder for Bambu Studio's command line. From WSL on the Windows side, where the program can write."""
+    base = _windows_env("TEMP") if WSL else None
+    return tempfile.mkdtemp(prefix="ubmcp_", dir=base if base and os.path.isdir(base) else None)
+
+
+def documents_dir():
+    home = (_windows_env("USERPROFILE") if WSL else None) or os.path.expanduser("~")
+    return os.path.join(home, "Documents")
 
 
 def executable():
@@ -28,7 +66,8 @@ def executable():
             if root:
                 cands.append(os.path.join(root, "Bambu Studio", "bambu-studio.exe"))
     else:
-        cands = [shutil.which("bambu-studio") or "", *glob.glob(os.path.expanduser("~/Applications/Bambu*Studio*.AppImage")),
+        cands = ["/mnt/c/Program Files/Bambu Studio/bambu-studio.exe"] if WSL else []
+        cands += [shutil.which("bambu-studio") or "", *glob.glob(os.path.expanduser("~/Applications/Bambu*Studio*.AppImage")),
                  *glob.glob(os.path.expanduser("~/Downloads/Bambu*Studio*.AppImage"))]
     for c in cands:
         if c and os.path.exists(c):
@@ -44,6 +83,9 @@ def data_dir():
         return os.path.expanduser("~/Library/Application Support/BambuStudio")
     if SYSTEM == "Windows":
         return os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "BambuStudio")
+    appdata = _windows_env("APPDATA")
+    if appdata:
+        return os.path.join(appdata, "BambuStudio")
     return os.path.expanduser("~/.config/BambuStudio")
 
 
@@ -52,7 +94,7 @@ def app_config():
     try:
         with open(os.path.join(data_dir(), "BambuStudio.conf"), encoding="utf-8") as f:
             txt = f.read()
-        return json.loads(txt[txt.find("{"):])
+        return json.JSONDecoder().raw_decode(txt[txt.find("{"):])[0]     # Windows adds a checksum line at the end
     except (OSError, ValueError):
         return {}
 
@@ -99,7 +141,45 @@ def profile_roots():
     res = resources_dir()
     if res:
         roots.append(os.path.join(res, "profiles", "BBL"))
-    return [r for r in roots if os.path.isdir(r)]
+    return [_near_copy(r) for r in roots if os.path.isdir(r)]
+
+
+def cache_dir():
+    return os.environ.get("UBMCP_CACHE") or os.path.join(
+        os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "officina-bambu-mcp")
+
+
+def _near_copy(root):
+    """From WSL, reading the 3000 profile files on the Windows disk takes about 20 s: they are copied once to the
+    Linux disk (3 s), again when Bambu Studio updates them (its BBL.json changes)."""
+    if not (WSL and root.startswith("/mnt/")):
+        return root
+    try:
+        st = os.stat(root + ".json")
+    except OSError:
+        return root
+    return _copy_profiles(root, f"{st.st_mtime_ns}-{st.st_size}")
+
+
+@lru_cache(maxsize=4)
+def _copy_profiles(root, stamp):
+    name = hashlib.sha1(f"{root}|{stamp}".encode()).hexdigest()[:12]
+    dest = os.path.join(cache_dir(), "profiles", name)
+    if os.path.isdir(dest):
+        return dest
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix=name + ".", dir=os.path.dirname(dest))
+    try:
+        with subprocess.Popen(["tar", "c", "-C", root, "."], stdout=subprocess.PIPE) as src:
+            done = subprocess.run(["tar", "x", "-C", tmp], stdin=src.stdout, timeout=120)
+            src.stdout.close()
+        if src.returncode or done.returncode:
+            raise OSError("copy failed")
+        os.rename(tmp, dest)
+    except (OSError, subprocess.SubprocessError):
+        shutil.rmtree(tmp, ignore_errors=True)
+        return dest if os.path.isdir(dest) else root       # another server may have made it meanwhile
+    return dest
 
 
 def user_id():
@@ -110,7 +190,7 @@ def user_id():
             txt = f.read()
         # the file is JSON preceded by a comment line in some versions
         start = txt.find("{")
-        data = json.loads(txt[start:]) if start >= 0 else {}
+        data = json.JSONDecoder().raw_decode(txt[start:])[0] if start >= 0 else {}
         folder = data.get("app", {}).get("preset_folder") or data.get("preset_folder")
         if folder:
             return str(folder)
@@ -143,7 +223,20 @@ def version():
             return (out.stdout.strip() or None) if out.returncode == 0 else None
         except (OSError, subprocess.SubprocessError):
             return None
+    if SYSTEM == "Windows" or WSL:
+        return _windows_version(exe)
     return None
+
+
+@lru_cache(maxsize=4)
+def _windows_version(exe):
+    try:
+        ps = "(Get-Item -LiteralPath '" + native_path(exe).replace("'", "''") + "').VersionInfo.FileVersion"
+        out = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True,
+                             text=True, timeout=20, stdin=subprocess.DEVNULL).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out or None
 
 
 _CLI_FLAGS = ("--slice", "--outputdir", "--export-3mf", "--export-slicedata")
@@ -152,8 +245,8 @@ _CLI_FLAGS = ("--slice", "--outputdir", "--export-3mf", "--export-slicedata")
 def instances():
     """Running Bambu Studio processes: [(pid, True if it is a command-line run, e.g. a slicing)]."""
     try:
-        if SYSTEM == "Windows":
-            out = subprocess.run(["tasklist"], capture_output=True, text=True, timeout=10).stdout
+        if SYSTEM == "Windows" or WSL:
+            out = subprocess.run(["tasklist.exe"], capture_output=True, text=True, timeout=10).stdout
             return [(0, False)] if "bambu-studio.exe" in out.lower() else []
         out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
@@ -189,7 +282,8 @@ def open_in_gui(path):
     elif SYSTEM == "Windows":
         subprocess.Popen([executable() or "bambu-studio.exe", path])
     else:
-        subprocess.Popen([executable() or "bambu-studio", path])
+        subprocess.Popen([executable() or "bambu-studio", native_path(path)], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     return path
 
 
@@ -205,17 +299,28 @@ def bambu_connect():
             hits += glob.glob(os.path.join(root, "Programs", "*", "Bambu Connect*.exe"))
             if hits:
                 return hits[0]
+    elif WSL:
+        try:                                        # installed = its bambu-connect:// links are registered
+            r = subprocess.run(["reg.exe", "query", r"HKCR\bambu-connect\shell\open\command", "/ve"],
+                               capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return "bambu-connect" if r.returncode == 0 else None
     return None
 
 
 def send_to_bambu_connect(path, name):
     """Hand a sliced .gcode.3mf to Bambu Connect (official URL scheme). The user picks the printer and presses Send."""
     from urllib.parse import quote
-    url = f"bambu-connect://import-file?path={quote(os.path.abspath(path), safe='')}&name={quote(name, safe='')}&version=1.0.0"
+    url = f"bambu-connect://import-file?path={quote(native_path(os.path.abspath(path)), safe='')}&name={quote(name, safe='')}&version=1.0.0"
     if SYSTEM == "Darwin":
         subprocess.Popen(["open", url])
     elif SYSTEM == "Windows":
         os.startfile(url)  # noqa: S606
+    elif WSL:
+        subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                        "Start-Process -ErrorAction Stop -FilePath '" + url.replace("'", "%27") + "'"],
+                       check=True, timeout=30, stdin=subprocess.DEVNULL)
     else:
         subprocess.Popen(["xdg-open", url])
     return url

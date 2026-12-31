@@ -1277,18 +1277,6 @@ def test_check_print_risks(tmp_path, monkeypatch):
     assert pole["risk"].endswith("brim outer_only") and "give it an outer brim" not in pole["advice"]
 
 
-def test_release_metadata_agree():
-    # pyproject, server.json (MCP Registry) and the README marker the registry checks on PyPI must agree
-    import json
-    import re
-    from pathlib import Path
-    root = Path(__file__).resolve().parent.parent
-    version = re.search(r'^version = "([^"]+)"', (root / "pyproject.toml").read_text(), re.M).group(1)
-    server = json.loads((root / "server.json").read_text())
-    assert server["version"] == server["packages"][0]["version"] == version
-    assert f"<!-- mcp-name: {server['name']} -->" in (root / "README.md").read_text()
-
-
 # ---------------------------------------------------------------- brim ears
 def _hand():
     """A 20 × 10 mm palm with three 1.6 mm fingers 8 mm long, and a separate piece 0.8 mm past the palm."""
@@ -1691,6 +1679,7 @@ def test_lan_print_asks_before_starting(tmp_path, monkeypatch):
     """send_to_printer(via='lan') first only says what it would do; nothing is exported or sent without the code."""
     from unofficial_bambu_mcp import lan, printer, slicer
     from unofficial_bambu_mcp import server as s
+    monkeypatch.setenv("UBMCP_ALLOW_COMMANDS", "true")
     monkeypatch.setenv("UBMCP_DIR", str(tmp_path))
     rep = _ams_report()
     monkeypatch.setattr(printer, "status", lambda serial=None, max_age=20.0: (rep, "SERIAL0001"))

@@ -8,10 +8,15 @@ import os
 
 import numpy as np
 
-from . import geometry, presets
+from . import catalog, geometry, presets
 
+MANUAL_NOZZLES = ("Manual", "Nozzle Manual")
+AUTO_NOZZLE = "Auto For Flush"      # Bambu Studio picks the nozzle of each filament, to purge less
 TOWER_BOX = 60.0      # free square kept for the prime tower when more than one filament is used (mm)
 GAP = 6.0             # default gap between objects (mm)
+
+
+NOZZLE_NAMES = {1: "left", 2: "right"}
 
 
 class Part:
@@ -105,6 +110,8 @@ class Plate:
     def __init__(self, name, objects=None, settings=None):
         self.name, self.objects, self.settings = name, objects or [], settings or {}
         self.layer_gcodes = []          # [LayerGcode], kept sorted by z
+        self.nozzle_mode = None         # set when an opened file has its own filament -> nozzle choice for this plate
+        self.nozzles = None             # [nozzle per filament slot]
         self.tower = None               # (x, y) of the prime tower kept from an opened file; None = a free corner
 
 
@@ -121,6 +128,10 @@ class Project:
         self.overrides = {}
         self.flush_set = {}       # {(from slot, to slot): (mm³, from color, to color)}: purge volumes set by hand
         self.flush_multiplier = None
+        self.flush_second = {}    # the same for the second nozzle, when a file has another table for it
+        self.flush_multiplier_second = None
+        self.nozzles = {}         # filament slot -> nozzle (1 = left, 2 = right) on two-nozzle printers
+        self.nozzle_mode = None   # "Manual" | one of Bambu Studio's automatic modes | None = this printer's default
         self.ams_slots = {}       # project filament slot -> AMS slot (1-based), from use_ams_filaments
         self.last_uid = 0         # highest object id given so far (ids are never reused)
         self.plates = [Plate("Plate 1")]
@@ -140,9 +151,50 @@ class Project:
         self.process = process or self.info["default_process"]
         self.filaments = [(presets.filament_for(n, self.machine), c) for n, c in self.filaments]
         self.overrides = {k: v for k, v in self.overrides.items() if not k.startswith("wipe_tower")}
+        self.nozzles, self.nozzle_mode = {}, None
+        self.flush_second, self.flush_multiplier_second = {}, None
         for pl in self.plates:
             pl.tower = None
+            pl.nozzles, pl.nozzle_mode = None, None
         return old
+
+    # ------------------------------------------------------------ nozzles
+    @property
+    def main_nozzle(self):
+        """The nozzle to prefer when the two are not alike: on the X2D the left one (1) has the direct drive
+        extruder, the right one a remote (Bowden) extruder, slower and less precise. None when they are alike."""
+        types = presets.flat("machine", self.machine).get("extruder_type") or []
+        direct = [i + 1 for i, t in enumerate(types) if t == "Direct Drive"]
+        return direct[0] if len(types) > 1 and len(direct) == 1 else None
+
+    def out_of_nozzle_reach(self):
+        """Names of the objects that a nozzle used for them cannot reach entirely."""
+        areas = presets.flat("machine", self.machine).get("extruder_printable_area") or []
+        boxes = []
+        for a in areas:
+            pts = [p.split("x") for p in a.split(",") if "x" in p]
+            xs, ys = [float(p[0]) for p in pts], [float(p[1]) for p in pts]
+            boxes.append((min(xs), min(ys), max(xs), max(ys)) if pts else None)
+        out = []
+        for pl in self.plates:
+            mode, nozzles = self.nozzle_map(pl)
+            for o in pl.objects if mode in MANUAL_NOZZLES else []:
+                x0, y0, x1, y1 = o.footprint()
+                for f in o.filaments():
+                    box = boxes[nozzles[f - 1] - 1] if f <= len(nozzles) and nozzles[f - 1] <= len(boxes) else None
+                    if box and (x0 < box[0] or y0 < box[1] or x1 > box[2] or y1 > box[3]):
+                        out.append(o.name)
+                        break
+        return out
+
+    def nozzle_map(self, plate=None):
+        """(mode, [nozzle per filament slot]) of a plate (a Plate), or of the project."""
+        n = len(self.filaments)
+        if plate is not None and plate.nozzle_mode:
+            mode, chosen = plate.nozzle_mode, dict(enumerate(plate.nozzles or [], start=1))
+        else:
+            mode, chosen = self.nozzle_mode or ("Manual" if self.main_nozzle else AUTO_NOZZLE), self.nozzles
+        return mode, [chosen.get(i + 1, self.main_nozzle or 1) for i in range(n)]
 
     # ------------------------------------------------------------ lookup
     def objects(self):
@@ -291,6 +343,9 @@ class Project:
 
     def key_kind(self, key):
         """'filament', 'process', 'machine', 'project' or None: this project's presets first, then any preset."""
+        known = catalog.get(key)
+        if known and known.get("kind") and key not in presets.PROJECT_KEYS:
+            return known["kind"]
         m, p, fl = self.preset_settings()
         if any(key in f for f in fl):
             return "filament"
@@ -326,7 +381,8 @@ class Project:
             "filament_colour": cols, "default_filament_colour": [""] * n,
             "filament_ids": [presets.flat("filament", nm).get("filament_id", "") for nm, _ in self.filaments],
             "filament_self_index": [str(i + 1) for i in range(n)],
-            "filament_map": ["1"] * n,
+            "filament_map": [str(x) for x in self.nozzle_map()[1]],
+            "filament_map_mode": self.nozzle_map()[0],
             "flush_volumes_matrix": [f"{v:g}" for row in self.purge_volumes()[0] for v in row],
             "flush_volumes_vector": ["140"] * (2 * max(n, 4)),
             "print_compatible_printers": presets.flat("process", self.process).get("compatible_printers", []),
@@ -393,17 +449,22 @@ class Project:
         types = list(m.get("default_nozzle_volume_type") or ["Standard"] * ext)[:ext]
         cfg["nozzle_volume_type"] = types
         cfg["extruder_nozzle_stats"] = [f"{t}#1" for t in types]
-        cfg["flush_volumes_matrix"] = cfg["flush_volumes_matrix"] * ext                 # one matrix per nozzle
-        cfg["flush_multiplier"] = (list(cfg.get("flush_multiplier") or ["1"]) * ext)[:ext]
+        first = cfg["flush_volumes_matrix"]                                             # one matrix per nozzle
+        second = [f"{v:g}" for row in self.purge_volumes(2)[0] for v in row]
+        cfg["flush_volumes_matrix"] = first + second * (ext - 1)
+        mult = (list(cfg.get("flush_multiplier") or ["1"]) * ext)[:ext]
+        if self.flush_multiplier_second is not None:
+            mult[1:] = [f"{self.flush_multiplier_second:g}"] * (ext - 1)
+        cfg["flush_multiplier"] = mult
         return spread, [len(var) for var in variants]
 
-    def purge_volumes(self):
+    def purge_volumes(self, nozzle=1):
         """(matrix [from][to] in mm³, {(from, to)} set by hand) for the current slots. Values set by hand apply
         while both slots keep the colors they had then; the others are estimated from the colors."""
         cols = [c for _, c in self.filaments]
         m = [[flush_volume(a, b) for b in cols] for a in cols]
         hand = set()
-        for (i, j), (vol, ci, cj) in self.flush_set.items():
+        for (i, j), (vol, ci, cj) in {**self.flush_set, **(self.flush_second if nozzle > 1 else {})}.items():
             if i != j and i <= len(cols) and j <= len(cols) and (cols[i - 1].upper(), cols[j - 1].upper()) == (ci.upper(), cj.upper()):
                 m[i - 1][j - 1] = vol
                 hand.add((i, j))
@@ -450,6 +511,10 @@ class Project:
             entry = {"plate": pi + 1, "name": pl.name, "objects": objs}
             if pl.tower:
                 entry["prime_tower_xy"] = [round(pl.tower[0], 1), round(pl.tower[1], 1)]
+            if self.info["extruders"] > 1:
+                mode, nozzles = self.nozzle_map(pl)
+                entry["nozzles"] = ({f"filament {i + 1}": NOZZLE_NAMES[x] for i, x in enumerate(nozzles)}
+                                    if mode in MANUAL_NOZZLES else f"chosen by Bambu Studio ({mode})")
             if pl.settings:
                 entry["settings"] = dict(pl.settings)
             if pl.layer_gcodes:

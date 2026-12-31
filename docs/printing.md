@@ -7,7 +7,7 @@ printer model) and hands it to an official Bambu app:
 
 - `via="bambu_studio"`: Bambu Studio opens on the sliced plate, ready to print. Check the printer and the AMS
   mapping in the print dialog and press **Print plate**.
-- `via="bambu_connect"`: the same with Bambu Connect, if installed (written from Bambu's documentation, not tested).
+- `via="bambu_connect"`: the same with Bambu Connect, if installed (written from Bambu's documentation, not tested here).
 - `via="file"`: only make the file.
 
 Nothing starts printing by itself. If Bambu Studio is closed, it is started with the file; if it is open with
@@ -22,6 +22,9 @@ Since 2025 Bambu firmware checks who sends a command. In **normal cloud mode** (
 refuses commands from other programs: a print request comes back with `err_code 84033543` and the printer shows
 HMS `0500-0500-0001-0007` ("MQTT command verification failed"). The same happens for setting an AMS slot and for
 skipping objects. Reading the status is allowed.
+
+**Here these tools do not exist unless `UBMCP_ALLOW_COMMANDS=true` is in the server's configuration.** And starting a
+print this way is refused on two-nozzle printers, because the request does not say which nozzle prints each filament.
 
 Commands from other programs are accepted only in **LAN-only mode with Developer Mode** on (printer screen:
 Settings > Network), which turns off the cloud and Bambu Handy. For printers set up that way (print farms, people who
@@ -54,11 +57,15 @@ AMS unit, the active slot, errors, skipped objects, and **warnings**:
 - the spool being fed is not the filament of the project being printed (when the job is the open project);
 - sport or ludicrous speed with more than two hours to go.
 
+Two-nozzle printers also give both nozzles (side, temperatures, diameter, loaded spool, which one is active), and
+printers that have them the chamber temperature and light. `printer_data` gives everything else the printer reports,
+value by value, without serial numbers, spool ids, network addresses and camera links.
+
 Skipped objects are listed by the ids Bambu Studio gives them when slicing; their names are shown when the job was
 sent with `send_to_printer`.
 
 The printer is found by SSDP and, if needed, by a scan of port 8883 on your network; its IP is cached in
-`~/.config/unofficial-bambu-mcp/printers.json` (serial → IP only). Set `BAMBU_PRINTER_IP` to skip the search.
+`~/.config/officina-bambu-mcp/printers.json` (serial → IP only). Set `BAMBU_PRINTER_IP` to skip the search.
 
 ## Camera and SD card
 

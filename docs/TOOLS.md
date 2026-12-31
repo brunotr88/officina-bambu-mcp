@@ -1,6 +1,6 @@
 # Tools
 
-90 tools, generated from the server code by `scripts/gen_tools_doc.py`.
+95 tools, generated from the server code by `scripts/gen_tools_doc.py`.
 
 ## `bambu_status`
 
@@ -34,7 +34,7 @@ Official colors (name, hex) of a Bambu filament line, e.g. 'Bambu PLA Basic @BBL
 
 Log in to the user's Bambu Lab account, for filament_inventory. Without code, Bambu Lab emails a login code
 to that address: ask the user for it, then call again with code. No password is used. The token is kept in
-~/.config/unofficial-bambu-mcp/cloud.json, readable by the user only, and is never shown. region: global | china.
+~/.config/officina-bambu-mcp/cloud.json, readable by the user only, and is never shown. region: global | china.
 
 | Parameter | Type | Default |
 |---|---|---|
@@ -451,10 +451,62 @@ Current value of a print/filament/printer setting, where it comes from, and the 
 |---|---|---|
 | `key` | string | required |
 
+## `find_parameters`
+
+Look among ALL the parameters of the installed Bambu Studio (over 550). query: words in English or in Bambu
+Studio's language, in the key, the name or the explanation ('ironing', 'velocità ponte'); kind: process |
+filament | machine; page: a page or group of Bambu Studio's settings ('Quality', 'Support', 'Ironing').
+Everything empty: how many there are per page. changed=True: only those changed in the open project.
+Gives key, name, where it is in Bambu Studio and, with a project open, the value now. parameter_info explains one.
+
+| Parameter | Type | Default |
+|---|---|---|
+| `query` | string | `''` |
+| `kind` | string | `''` |
+| `page` | string | `''` |
+| `changed` | boolean | `False` |
+| `limit` | integer | `40` |
+
+## `parameter_info`
+
+Everything about one Bambu Studio parameter: name, explanation, page, unit, limits, choices, default and, with
+a project open, its value, the preset's value and whether it was changed.
+
+| Parameter | Type | Default |
+|---|---|---|
+| `key` | string | required |
+
+## `change_settings`
+
+Change several parameters of the project at once, e.g. {"wall_loops": "5", "sparse_infill_density": "40%"}.
+slot: for filament parameters, the filament slot (0 = all). nozzle: 1 = left, 2 = right, 0 = both, as in
+set_setting. All or nothing: with one wrong key or value nothing changes and the answer says what is accepted.
+null puts a parameter back to its preset value.
+
+| Parameter | Type | Default |
+|---|---|---|
+| `settings` | object | required |
+| `slot` | integer | `0` |
+| `nozzle` | integer | `0` |
+
+## `set_filament_nozzle`
+
+Two-nozzle printers (X2D, H2D, H2C): which nozzle prints each filament. nozzles: {"1": 1, "2": 2} = filament
+slot -> 1 (left) or 2 (right); slots left out keep theirs. automatic=True: Bambu Studio chooses, to purge less.
+On the X2D the left nozzle is the main one (direct drive, whole plate); the right one is slower and does not reach
+the left edge of the plate.
+
+| Parameter | Type | Default |
+|---|---|---|
+| `nozzles` | object / null | `None` |
+| `automatic` | boolean | `False` |
+
 ## `set_setting`
 
 Override a project setting. For filament settings (temperatures, plate temperatures...) slot = filament
-slot (0 = all slots). Values are Bambu Studio strings, e.g. '0.16', '15%', '65'. Useful keys:
+slot (0 = all slots). nozzle (two-nozzle printers): 1 = left, 2 = right, for speeds and accelerations that have
+a value per nozzle; 0 = both. Keys and values are checked: find_parameters finds them.
+Values are Bambu Studio strings, e.g. '0.16', '15%', '65'. Useful keys:
 layer_height, wall_loops, sparse_infill_density, top_shell_layers, enable_support, brim_type,
 initial_layer_speed, ironing_type, textured_plate_temp(_initial_layer) for Textured PEI,
 hot_plate_temp(_initial_layer) for the smooth/High Temp plate, nozzle_temperature(_initial_layer),
@@ -465,6 +517,7 @@ close_fan_the_first_x_layers, print_sequence ('by object'), curr_bed_type ('Text
 | `key` | string | required |
 | `value` | string | required |
 | `slot` | integer | `0` |
+| `nozzle` | integer | `0` |
 
 ## `reset_setting`
 
@@ -663,6 +716,18 @@ a report that looks old). read_at = when the printer sent it; age_s = seconds si
 seconds ago is given again (the printer is asked at most every 20 s).
 Works with the printer in normal cloud mode (Bambu Handy keeps working). Nothing is sent to the printer except a
 status request.
+
+## `printer_data`
+
+EVERYTHING the printer reports, not only the summary of printer_status: each value with its path, e.g.
+'device.extruder.info.0.temp'. query: words the path must contain ('fan', 'ams tray', 'nozzle', 'xcam'); empty =
+the sections and how many values each has. Read-only; works in cloud mode. Serial numbers, spool ids, network
+addresses and camera links are left out.
+
+| Parameter | Type | Default |
+|---|---|---|
+| `query` | string | `''` |
+| `limit` | integer | `120` |
 
 ## `printer_camera`
 

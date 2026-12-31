@@ -7,7 +7,7 @@ from mcp.client.stdio import stdio_client
 
 
 async def main():
-    params = StdioServerParameters(command="uv", args=["run", "--directory", os.getcwd(), "unofficial-bambu-mcp"],
+    params = StdioServerParameters(command="uv", args=["run", "--directory", os.getcwd(), "officina-bambu-mcp"],
                                    env={**os.environ, "UBMCP_DIR": os.path.join(os.getcwd(), "tests", "out")})
     async with stdio_client(params) as (r, w):
         async with ClientSession(r, w) as s:

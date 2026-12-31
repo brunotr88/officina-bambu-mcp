@@ -36,6 +36,8 @@ def _cpu_seconds_windows(pid):
 
 def _cpu_seconds(pid):
     """CPU time a process has used so far (s), or None when it cannot be read."""
+    if studio.WSL:
+        return None                 # only the WSL side of a Windows program is visible, and it does no work
     if os.name == "nt":
         try:
             return _cpu_seconds_windows(pid)
@@ -91,10 +93,10 @@ def slice_3mf(path, out_path, plate=0, timeout=1800):
     exe = studio.executable()
     if not exe:
         raise SliceError("Bambu Studio not found (set BAMBU_STUDIO_EXE)")
-    work = tempfile.mkdtemp(prefix="ubmcp_")
+    work = studio.temp_dir()
     try:
-        code, output = run([exe, "--outputdir", work, "--slice", str(plate), "--export-3mf", "sliced.3mf",
-                            os.path.abspath(path)], timeout)
+        code, output = run([exe, "--outputdir", studio.native_path(work), "--slice", str(plate), "--export-3mf", "sliced.3mf",
+                            studio.native_path(os.path.abspath(path))], timeout)
         res = {}
         rj = os.path.join(work, "result.json")
         if os.path.exists(rj):
@@ -225,10 +227,10 @@ def export_plate(path, plate, out_path, timeout=1800, model_id=None):
     exe = studio.executable()
     if not exe:
         raise SliceError("Bambu Studio not found (set BAMBU_STUDIO_EXE)")
-    work = tempfile.mkdtemp(prefix="ubmcp_")
+    work = studio.temp_dir()
     try:
-        code, output = run([exe, "--outputdir", work, "--slice", str(plate), "--min-save", "--export-3mf",
-                            "plate.gcode.3mf", os.path.abspath(path)], timeout)
+        code, output = run([exe, "--outputdir", studio.native_path(work), "--slice", str(plate), "--min-save", "--export-3mf",
+                            "plate.gcode.3mf", studio.native_path(os.path.abspath(path))], timeout)
         out = os.path.join(work, "plate.gcode.3mf")
         if code != 0 or not os.path.exists(out):
             tail = "\n".join(output.splitlines()[-15:])

@@ -2,7 +2,7 @@
 
 Bambu Studio (2.9 and later) and Bambu Handy keep that list in the cloud only: filament_inventory/spools.json in
 Bambu Studio's folder is no longer written. So this module logs in as the Bambu apps do, with a code sent by email:
-no password is asked or stored. The token is written to ~/.config/unofficial-bambu-mcp/cloud.json, readable by the
+no password is asked or stored. The token is written to ~/.config/officina-bambu-mcp/cloud.json, readable by the
 user only, and never returned; BAMBU_CLOUD_TOKEN (and BAMBU_CLOUD_REGION) override it. Nothing in the account is
 changed. Bambu Lab does not document this API, so it can change.
 """
@@ -12,9 +12,9 @@ import time
 import urllib.error
 import urllib.request
 
-TOKEN_FILE = os.path.expanduser("~/.config/unofficial-bambu-mcp/cloud.json")
+TOKEN_FILE = os.path.expanduser("~/.config/officina-bambu-mcp/cloud.json")
 HOSTS = {"global": "https://api.bambulab.com", "china": "https://api.bambulab.cn"}
-USER_AGENT = "unofficial-bambu-mcp"          # the API turns away Python's default user agent
+USER_AGENT = "officina-bambu-mcp"          # the API turns away Python's default user agent
 SPOOLS = "/v1/design-user-service/my/filament/v2"
 NOT_LOGGED_IN = "not logged in to Bambu Lab: cloud_login(email) sends a code to that address, then cloud_login(email, code)"
 

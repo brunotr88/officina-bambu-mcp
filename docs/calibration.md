@@ -65,7 +65,7 @@ Studio writes no M900 for Bambu printers, and the server says so when you set it
 
 The assistant sets the values with `set_setting(..., slot=N)` and calls
 `save_filament_preset(slot, name, replace=True)`: the preset is updated **with the same filament id**, so the AMS
-slots set to it stay valid, and the previous file is copied to `~/.config/unofficial-bambu-mcp/preset-backups`
+slots set to it stay valid, and the previous file is copied to `~/.config/officina-bambu-mcp/preset-backups`
 first.
 
 ## Lessons from the real run

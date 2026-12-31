@@ -1,6 +1,29 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 - 2026-12-31, first version of officina-bambu-mcp
+
+Based on unofficial-bambu-mcp at commit 980087b (its unreleased changes are listed below).
+
+Added
+- Every parameter of the installed Bambu Studio (577 in 2.9.2.65): `find_parameters`, `parameter_info`,
+  `change_settings`; names and explanations in Bambu Studio's language; values checked against its limits and choices
+  everywhere they are set (project, object, part, height band, preset). `set_setting(nozzle=)` for speeds of one nozzle.
+- `set_filament_nozzle`, and the nozzle of each filament in `get_project` and in `send_to_printer`.
+- `printer_data`: everything the printer reports. `printer_status` on two-nozzle printers: both nozzles, chamber,
+  AMS HT, external spools.
+- Windows Bambu Studio from WSL. Version of Bambu Studio on Windows. Bambu Connect from WSL.
+
+Fixed
+- Opening and saving a two-nozzle project lost the nozzle chosen for each filament and the second nozzle's purge
+  volumes (upstream issue 3): a filament could move to the other nozzle without a word.
+- `BambuStudio.conf` on Windows ends with a checksum line and was not read (upstream issue 13).
+
+Changed
+- Commands that change the printer, and the Bambu account, are off unless turned on in the configuration.
+- The printer's certificate is checked before the access code is sent.
+- A direct start of a print is refused on two-nozzle printers. `post_process` of opened files is left out.
+
+## From unofficial-bambu-mcp, after 0.3.0
 
 Fixed
 - A filament setting changed before a slot was added (`set_filament` with a new slot, `use_ams_filaments`) now

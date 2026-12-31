@@ -38,6 +38,25 @@ already in the cloud is not deleted or renamed by the server: Bambu Studio remov
 Delete button, so a file deleted on disk comes back at the next start. The server says so and how to do it there.
 Bambu Studio reads presets when it starts: every change says to restart it.
 
+## Every parameter
+
+Bambu Studio describes its parameters (name, explanation, type, limits, choices, page) only in its C++ source. The
+first time they are needed, `catalog.py` downloads `PrintConfig.cpp`, `Preset.cpp` and `Tab.cpp` of the *installed*
+version from Bambu Lab's GitHub repository, reads them and keeps the result in `~/.cache/officina-bambu-mcp`. Nothing
+of that source is in this repository. Names in other languages come from the translations inside the installed program.
+
+## Two nozzles
+
+`filament_map` (1 = left, 2 = right) and its mode are read from a file, for the project and for each plate, and
+written back; so are the purge tables of both nozzles. When the two nozzles are not alike (X2D: direct drive on the
+left, Bowden on the right) a new project puts every filament on the main one, by hand; when they are alike (H2D) Bambu
+Studio chooses, as before. After slicing for a print file, the nozzles in the result are compared with the choice.
+
+## Windows program, Linux server (WSL)
+
+Inside WSL the server uses the Windows Bambu Studio: paths are translated, temporary files go to the Windows disk, and
+the profiles are copied once to the Linux disk because reading 3000 small files from `/mnt/c` takes 20 seconds.
+
 ## Slicing and print files
 
 `slice_project` writes a temporary project and runs `bambu-studio --slice N --export-3mf`; times, weights, filament
@@ -56,4 +75,4 @@ from the face around them. Sliced layers are drawn from the G-code moves.
 ## Printer
 
 Status is one MQTT `pushall` request over TLS on port 8883 with user `bblp` and the LAN access code; nothing else is
-sent. See [printing.md](printing.md).
+sent. Before the code is sent, the printer must show a certificate signed by Bambu Lab with its own serial number. See [printing.md](printing.md).

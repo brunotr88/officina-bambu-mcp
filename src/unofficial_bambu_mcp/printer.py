@@ -10,14 +10,13 @@ import os
 import re
 import select
 import socket
-import ssl
 import struct
 import threading
 import time
 
-from . import presets, studio
+from . import presets, studio, tls
 
-CACHE = os.path.expanduser("~/.config/unofficial-bambu-mcp/printers.json")
+CACHE = os.path.expanduser("~/.config/officina-bambu-mcp/printers.json")
 STATES = {"IDLE": "idle", "RUNNING": "printing", "PAUSE": "paused", "FINISH": "finished", "FAILED": "failed",
           "PREPARE": "preparing", "SLICING": "slicing"}
 
@@ -255,11 +254,7 @@ def merge(msgs):
 def fetch_report(ip, serial, code, timeout=12.0):
     """Ask the printer for its full status once ('pushall'), wait for the first change sent after it, and return
     the merged JSON report ('_received' = when, epoch seconds)."""
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE              # the printer uses a self-signed certificate
-    raw = socket.create_connection((ip, 8883), timeout=timeout)
-    sock = ctx.wrap_socket(raw, server_hostname=serial)
+    sock = tls.wrap(socket.create_connection((ip, 8883), timeout=timeout), serial)
     sock.settimeout(timeout)
     try:
         cid = f"ubmcp-{int(time.time())}"
@@ -313,6 +308,65 @@ def fetch_report(ip, serial, code, timeout=12.0):
 
 
 # ---------------------------------------------------------------- report -> summary
+PRIVATE = re.compile(r"(^|\.)(sn|dev_id|tag_uid|tray_uuid|ip|mask|rtsp_url|url|task_id|subtask_id|project_id|profile_id|"
+                     r"design_id|job_id|user_id|uid|ssid|mac)(\.|$)")
+
+
+def flatten(rep):
+    """{path: value} of a whole report, without what identifies the printer, the spools or the network."""
+    out = {}
+
+    def walk(x, path):
+        if PRIVATE.search(path) or path.startswith("_"):
+            return
+        if isinstance(x, dict):
+            for k, v in x.items():
+                walk(v, f"{path}.{k}" if path else str(k))
+        elif isinstance(x, list) and any(isinstance(v, (dict, list)) for v in x):
+            for i, v in enumerate(x):
+                walk(v, f"{path}.{i}")
+        else:
+            out[path] = x
+    walk(rep, "")
+    return out
+
+
+def _packed(x):
+    """[now, target] from a temperature that keeps both in one number (16 bits each)."""
+    v = _num(x)
+    return [v & 0xFFFF, v >> 16] if v is not None and v >= 0 else None
+
+
+def tray_name(ams, tray):
+    """AMS HT units have ids from 128 and one slot."""
+    return f"AMS HT {ams - 127}" if ams >= 128 else f"AMS {ams + 1} slot {tray + 1}"
+
+
+def nozzles(r):
+    """Both nozzles of a two-nozzle printer: side, temperatures, diameter, loaded spool. [] for the others."""
+    ext = (r.get("device") or {}).get("extruder") or {}
+    info = [e for e in ext.get("info") or [] if isinstance(e, dict)]
+    if len(info) < 2:
+        return []
+    heads = {_num(n.get("id")): n for n in ((r["device"].get("nozzle") or {}).get("info") or []) if isinstance(n, dict)}
+    active = ((_num(ext.get("state")) or 0) >> 4) & 0xF
+    out = []
+    for e in info:
+        i = _num(e.get("id")) or 0                   # the printer counts from the right: 0 = right, 1 = left
+        d = {"side": "left" if i == 1 else "right", "temp_c": _packed(e.get("temp"))}
+        if heads.get(i, {}).get("diameter"):
+            d["diameter_mm"] = heads[i]["diameter"]
+        loaded = _num(e.get("snow"))
+        if loaded is not None:
+            unit, tray = loaded >> 8, loaded & 0xFF
+            d["loaded"] = ("nothing" if loaded == 0xFFFF else "external spool" if unit in (254, 255)
+                           else tray_name(unit, tray))
+        if i == active:
+            d["active"] = True
+        out.append(d)
+    return sorted(out, key=lambda d: d["side"])
+
+
 def _color(c):
     c = (c or "").strip()
     return ("#" + c[:6].upper()) if len(c) >= 6 else None
@@ -384,7 +438,20 @@ def summarize(r):
         out["errors"].append({"print_error": r.get("print_error")})
     for h in r.get("hms", []) or []:
         out["errors"].append({"hms": f"{int(h.get('attr', 0)):08X}_{int(h.get('code', 0)):08X}"})
+    two = nozzles(r)
+    if two:
+        out["nozzles"] = two
+    chamber = _num((((r.get("device") or {}).get("ctc") or {}).get("info") or {}).get("temp"))
+    if chamber is None:
+        chamber = _num((r.get("info") or {}).get("temp") if isinstance(r.get("info"), dict) else r.get("chamber_temper"))
+    if chamber is not None:
+        out["chamber_c"] = chamber & 0xFFFF
+    light = next((x.get("mode") for x in r.get("lights_report") or [] if x.get("node") == "chamber_light"), None)
+    if light:
+        out["chamber_light"] = light
     ams = r.get("ams") or {}
+    if two and not ams.get("ams"):
+        out["ams_note"] = "the printer does not report any AMS now; after it is switched on this can take a while"
     exist = _bits(ams.get("tray_exist_bits"))       # bit n = a spool sits in global tray n
     trays, unknown = [], []
     for unit in ams.get("ams", []) or []:
@@ -392,13 +459,16 @@ def summarize(r):
         for t in unit.get("tray", []) or []:
             k = int(t.get("id", 0))
             entry = {"slot": u * 4 + k + 1, "ams": u + 1, "tray": k + 1}
+            bit = u * 4 + k
+            if u >= 128:                              # AMS HT: one slot, its bits come after the four normal units
+                entry, bit = {"slot": u, "ams": f"HT {u - 127}", "tray": 1}, 16 + u - 128
             if t.get("tray_type"):
                 entry.update({"type": t.get("tray_type"), "name": t.get("tray_sub_brands") or _line(t.get("tray_info_idx"))
                               or t.get("tray_type"), "color": _color(t.get("tray_color")),
                               "remain_percent": _num(t.get("remain")), "filament_id": t.get("tray_info_idx")})
                 if entry["remain_percent"] is None or entry["remain_percent"] < 0:   # -1: unknown (no RFID)
                     del entry["remain_percent"]
-            elif exist is not None and (exist >> (u * 4 + k)) & 1:
+            elif exist is not None and (exist >> bit) & 1:
                 entry["unknown"] = True               # a spool without RFID that nobody has set in the AMS
                 unknown.append(entry["slot"])
             else:
@@ -412,7 +482,7 @@ def summarize(r):
         if unit.get("temp") is not None:
             info["temp_c"] = _num(unit.get("temp"), 1)
         if info:
-            out.setdefault("ams_units", {})[u + 1] = info
+            out.setdefault("ams_units", {})[f"HT {u - 127}" if u >= 128 else u + 1] = info
     out["ams_trays"] = trays
     if unknown:
         out["hint"] = (f"AMS slot(s) {unknown} hold a spool the AMS does not know (no RFID, type not set): "
@@ -421,7 +491,13 @@ def summarize(r):
     if vt.get("tray_type"):
         out["external_spool"] = {"type": vt.get("tray_type"), "name": vt.get("tray_sub_brands") or vt.get("tray_type"),
                                  "color": _color(vt.get("tray_color")), "filament_id": vt.get("tray_info_idx")}
-    now = ams.get("tray_now")
+    now = None if two else ams.get("tray_now")       # with two nozzles it is relative to one of them
+    if two:
+        out["active_spool"] = next((n.get("loaded") for n in two if n.get("active")), None)
+    for v in r.get("vir_slot") or []:
+        if v.get("tray_type"):
+            out.setdefault("external_spools", []).append({"type": v["tray_type"], "color": _color(v.get("tray_color")),
+                                                          "name": v.get("tray_sub_brands") or v["tray_type"]})
     if now not in (None, "", "255"):
         out["active_slot"] = "external spool" if now == "254" else int(now) + 1
     if r.get("s_obj"):

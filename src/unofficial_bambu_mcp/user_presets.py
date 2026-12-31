@@ -18,7 +18,7 @@ import time
 from . import presets, studio
 from .presets import META, PresetError
 
-BACKUPS = os.path.expanduser(os.environ.get("UBMCP_PRESET_BACKUPS", "~/.config/unofficial-bambu-mcp/preset-backups"))
+BACKUPS = os.path.expanduser(os.environ.get("UBMCP_PRESET_BACKUPS", "~/.config/officina-bambu-mcp/preset-backups"))
 KINDS = {"filament": "filament", "process": "process", "print": "process", "printer": "machine", "machine": "machine"}
 SHOWN = {"filament": "filament", "process": "process", "machine": "printer", "project": "project"}
 SETTINGS_ID = {"filament": "filament_settings_id", "process": "print_settings_id", "machine": "printer_settings_id"}

@@ -45,6 +45,8 @@ assistant does.
 One topic per pull request, with tests when you change behavior, `ruff` and `pytest` green, and an entry in
 `CHANGELOG.md`. Say on what you tested it (OS, Bambu Studio version, printer).
 
-## Releases
+## Changes of the original project
 
-See [docs/releasing.md](docs/releasing.md).
+This is a fork of [unofficial-bambu-mcp](https://github.com/danielefinocchiaro/unofficial-bambu-mcp) with its whole
+history: `git remote add upstream https://github.com/danielefinocchiaro/unofficial-bambu-mcp && git fetch upstream`,
+then merge. The Python package keeps its name (`unofficial_bambu_mcp`) so that merges stay easy.

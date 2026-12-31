@@ -9,7 +9,7 @@ import os
 from functools import lru_cache
 from importlib import resources
 
-from . import studio
+from . import catalog, studio
 
 KINDS = ("machine", "process", "filament")
 # keys that describe the preset itself, not a setting
@@ -207,6 +207,9 @@ def kind_of(key):
             return kind
     if key in PROJECT_KEYS:
         return "project"
+    known = catalog.get(key)
+    if known and known.get("kind"):
+        return known["kind"]
     pk = _profile_keys()
     for kind in ("filament", "process", "machine"):
         if key in pk[kind] and key not in META:

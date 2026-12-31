@@ -14,7 +14,7 @@ from xml.sax.saxutils import escape, quoteattr
 import numpy as np
 
 from . import brim, presets
-from .project import GCODE_TYPES, LayerGcode, Obj, Part, Plate, Project
+from .project import GCODE_TYPES, MANUAL_NOZZLES, LayerGcode, Obj, Part, Plate, Project
 
 CORE = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
 PROD = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06"
@@ -137,7 +137,8 @@ def write(project, path, title=None):
             conf.append(f'  <plate>\n    <metadata key="plater_id" value="{pi + 1}"/>\n'
                         f'    <metadata key="plater_name" value={quoteattr(plate.name)}/>\n'
                         '    <metadata key="locked" value="false"/>\n'
-                        '    <metadata key="filament_map_mode" value="Auto For Flush"/>\n'
+                        f'    <metadata key="filament_map_mode" value={quoteattr(project.nozzle_map(plate)[0])}/>\n'
+                        + _nozzle_line(project, plate) +
                         '    <metadata key="gcode_file" value=""/>\n')
             conf += [f'    <metadata key={quoteattr(k)} value={quoteattr(str(v))}/>\n' for k, v in plate.settings.items()]
             for j, oid in enumerate(ids):
@@ -180,6 +181,22 @@ def write(project, path, title=None):
         for name, data in project.extras.items():
             z.writestr(name, data)
     return path
+
+
+def _nozzle_line(project, plate):
+    """The nozzle of each filament on a plate, as Bambu Studio writes it when the user chose them."""
+    mode, nozzles = project.nozzle_map(plate)
+    if project.info["extruders"] < 2 or mode not in MANUAL_NOZZLES:
+        return ""
+    return f'    <metadata key="filament_maps" value="{" ".join(str(x) for x in nozzles)}"/>\n'
+
+
+def _nozzle_list(text):
+    try:
+        out = [int(x) for x in (text.split() if isinstance(text, str) else text or [])]
+    except ValueError:
+        return []
+    return out if all(x in (1, 2) for x in out) else []
 
 
 def _ranges_xml(ranges):
@@ -459,10 +476,11 @@ def _file_values(proj, cfg, remapped, with_process, keep, warnings):
 def _purge_from_file(proj, cfg, warnings):
     """Purge volumes and multiplier of the file (Bambu Studio's own, or the author's), for the slots' colors."""
     n = len(proj.filaments)
-    vals = (cfg.get("flush_volumes_matrix") or [])[:n * n]          # two-nozzle files: one matrix per nozzle
     try:
-        vals = [float(v) for v in vals]
-        mult = float((cfg.get("flush_multiplier") or ["1"])[0])
+        every = [float(v) for v in cfg.get("flush_volumes_matrix") or []]
+        vals, second = every[:n * n], every[n * n:2 * n * n]        # two-nozzle files: one matrix per nozzle
+        mults = [float(v) for v in cfg.get("flush_multiplier") or ["1"]]
+        mult = mults[0]
     except (TypeError, ValueError):
         return
     if n > 1 and len(vals) == n * n:
@@ -473,6 +491,12 @@ def _purge_from_file(proj, cfg, warnings):
         warnings.append("purge volumes of the file were not carried over (another layout, e.g. two nozzles)")
     if mult != 1:
         proj.flush_multiplier = mult
+    if n > 1 and proj.info["extruders"] > 1 and len(second) == n * n and second != vals:
+        cols = [c for _, c in proj.filaments]
+        proj.flush_second = {(i + 1, j + 1): (second[i * n + j], cols[i], cols[j])
+                             for i in range(n) for j in range(n) if i != j}
+    if len(mults) > 1 and mults[1] != mult:
+        proj.flush_multiplier_second = mults[1]
 
 
 def _bed_width(cfg, fallback):
@@ -534,9 +558,14 @@ def read(path, keep_file_values=False):
     proj = Project(name=path.rsplit("/", 1)[-1].rsplit(".", 1)[0], printer=machine, process=process, filaments=fils)
     proj.filaments = fils
     _author_changes(proj, cfg, machine == file_machine, remapped, warnings)
+    if proj.overrides.pop("post_process", None):     # a program that Bambu Studio would run on this computer
+        warnings.append("the file asks to run a program after slicing (post_process): it was left out")
     if cfg.get("curr_bed_type"):      # a project choice, not a preset setting: never listed in the diff above
         proj.overrides["curr_bed_type"] = cfg["curr_bed_type"]
     _purge_from_file(proj, cfg, warnings)
+    if machine == file_machine and proj.info["extruders"] > 1 and cfg.get("filament_map_mode"):
+        proj.nozzle_mode = cfg["filament_map_mode"]
+        proj.nozzles = dict(enumerate(_nozzle_list(cfg.get("filament_map")), start=1))
     if machine == file_machine:          # on another printer the file's values were not meant for this one
         _file_values(proj, cfg, remapped, process is not None, keep_file_values, warnings)
 
@@ -607,6 +636,10 @@ def read(path, keep_file_values=False):
         pl = Plate(md.get("plater_name") or f"Plate {i + 1}",
                    settings={k: v for k, v in md.items() if k in ("print_sequence", "bed_type", "first_layer_print_sequence",
                                                                   "spiral_mode", "nozzle_diameters")})
+        mode, nozzles = md.get("filament_map_mode"), _nozzle_list(md.get("filament_maps"))
+        if machine == file_machine and proj.info["extruders"] > 1 and mode and (
+                (mode, nozzles or None) != (proj.nozzle_map()[0], proj.nozzle_map()[1] if nozzles else None)):
+            pl.nozzle_mode, pl.nozzles = mode, nozzles
         origin = plate_origin(i, n_plates, bed_w)
         for key in inst:
             ob = built.get(key)
@@ -655,6 +688,19 @@ def object_names(path):
     except (OSError, KeyError, zipfile.BadZipFile):
         return {}
     return {int(i): n for i, n in re.findall(r'<object identify_id="(\d+)" name="([^"]*)"', info)}
+
+
+def sliced_nozzles(path):
+    """{filament slot: nozzle} that a sliced file really uses (group_id of each filament -> extruder_id of the nozzle)."""
+    with zipfile.ZipFile(path) as z:
+        root = ET.fromstring(z.read("Metadata/slice_info.config"))
+    out = {}
+    for pl in root.iter("plate"):
+        nozzles = {n.get("id"): int(n.get("extruder_id", 0)) for n in pl.iter("nozzle")}
+        for f in pl.iter("filament"):
+            if f.get("id") and f.get("group_id") in nozzles:
+                out[int(f.get("id"))] = nozzles[f.get("group_id")]
+    return out
 
 
 def sliced_stats(path):

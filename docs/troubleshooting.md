@@ -30,6 +30,14 @@ The printer must be on and on the same network as the computer. Set `BAMBU_PRINT
 discovery. The access code comes from Bambu Studio: connect to the printer once in Bambu Studio, or set
 `BAMBU_PRINTER_SERIAL` and `BAMBU_PRINTER_ACCESS_CODE`.
 
+**"the printer's certificate was not accepted" or "another serial number".**
+The server checks who is at that address before it sends the access code. Check `BAMBU_PRINTER_SERIAL` and
+`BAMBU_PRINTER_IP`. If it is surely your printer, `UBMCP_TLS_VERIFY=false` turns the check off; please open an issue.
+
+**Parameter names, limits and choices are missing.**
+Their descriptions are downloaded once from GitHub. Without network the parameters still work, unchecked; it is tried
+again after ten minutes.
+
 **An old .3mf opens empty, fails to parse, or carries another printer's start G-code.**
 Fixed for Bambu Studio 1.6 and 1.7 files (objects in separate model files, undeclared XML prefixes). When a file was
 made for a printer you do not have, the author's printer-specific settings (start G-code and the like) are dropped,

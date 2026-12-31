@@ -53,7 +53,7 @@ def load_obj(path):
     return np.asarray(verts, float), np.asarray(faces, np.int64)
 
 
-def save_stl(path, verts, tris, header=b"unofficial-bambu-mcp"):
+def save_stl(path, verts, tris, header=b"officina-bambu-mcp"):
     tri = np.asarray(verts)[np.asarray(tris)]
     n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
     n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)

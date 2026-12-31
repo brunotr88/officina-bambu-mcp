@@ -1,4 +1,4 @@
-"""unofficial-bambu-mcp: build, edit, slice and preview Bambu Studio projects from an AI assistant.
+"""officina-bambu-mcp: build, edit, slice and preview Bambu Studio projects from an AI assistant.
 
 Unofficial community project, not affiliated with or endorsed by Bambu Lab.
 """
@@ -18,6 +18,7 @@ from . import (
     brim,
     calibration,
     camera,
+    catalog,
     cloud,
     cutting,
     geometry,
@@ -38,7 +39,20 @@ from . import (
     threemf,
     user_presets,
 )
-from .project import TOWER_BOX, LayerGcode, Obj, Part, Plate, Project, next_free_path
+from .project import AUTO_NOZZLE, MANUAL_NOZZLES, NOZZLE_NAMES, TOWER_BOX, LayerGcode, Obj, Part, Plate, Project, next_free_path
+
+
+def _flag(name):
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def commands_allowed():
+    """Commands that change the printer exist only when the user turned them on in the server's configuration."""
+    return _flag("UBMCP_ALLOW_COMMANDS")
+
+
+NO_COMMANDS = ("commands to the printer are turned off on this server (UBMCP_ALLOW_COMMANDS=true in its configuration "
+               "turns them on; the user decides that). ")
 
 INSTRUCTIONS = """Work on Bambu Studio projects (.3mf) for Bambu Lab printers. Typical flow:
 new_project or open_project -> import_model / add_shape -> move/arrange -> set_filament / set_setting ->
@@ -46,21 +60,26 @@ preview_plate (look at it) -> save_project -> slice_project -> preview_layer -> 
 Coordinates are millimeters on the plate, origin at the front-left corner, objects are placed by the center
 of their footprint and always sit on the bed. Plates and filament slots are numbered from 1.
 Files are never overwritten: saving picks a new name if the file exists. Opened files are read as a copy.
+Any Bambu Studio parameter can be used: find_parameters looks them up by words (in the user's language too) or page,
+parameter_info explains one, change_settings sets several at once. Do not guess keys or values: look them up.
+Two-nozzle printers: the plates say which nozzle prints each filament; set_filament_nozzle changes it. On the X2D
+the left nozzle is the main one: keep good-looking parts there.
 Always look at preview_plate after changing the layout, and report slicing warnings to the user.
 send_to_printer opens an official Bambu app where the user presses Print/Send. Only with via='lan' (printers in
 Developer Mode) does it start the print itself, after the user confirmed with the code it gives."""
 
 try:
-    __version__ = _pkg_version("unofficial-bambu-mcp")
+    __version__ = _pkg_version("officina-bambu-mcp")
 except PackageNotFoundError:                     # running from a source tree that was not installed
     __version__ = "0.0.0"
 
-mcp = MCPServer("unofficial-bambu-mcp", instructions=INSTRUCTIONS, version=__version__)
+mcp = MCPServer("officina-bambu-mcp", instructions=INSTRUCTIONS, version=__version__)
 
 
-def tool():
+def tool(enabled=True):
     """mcp.tool() that lets the model read why a call failed. The SDK shows the text of a ToolError only, and
-    our errors say what to do next (wrong slot, printer refused, preset not found...)."""
+    our errors say what to do next (wrong slot, printer refused, preset not found...).
+    enabled=False: the function exists but the assistant does not see it as a tool."""
     def deco(fn):
         @functools.wraps(fn)
         def wrapper(*args, **kwargs):
@@ -69,7 +88,7 @@ def tool():
                 return fn(*args, **kwargs)
             except (ValueError, LookupError, OSError, RuntimeError, SyntaxError, zipfile.BadZipFile) as e:
                 raise ToolError(str(e) or type(e).__name__) from e
-        return mcp.tool()(wrapper)
+        return mcp.tool()(wrapper) if enabled else wrapper
     return deco
 
 
@@ -89,7 +108,7 @@ S = Session()
 
 
 def out_dir():
-    d = os.path.abspath(os.path.expanduser(os.environ.get("UBMCP_DIR", "~/Documents/unofficial-bambu-mcp")))
+    d = os.path.abspath(os.path.expanduser(os.environ.get("UBMCP_DIR") or os.path.join(studio.documents_dir(), "officina-bambu")))
     os.makedirs(d, exist_ok=True)
     return d
 
@@ -192,11 +211,11 @@ def filament_colors(preset: str) -> list:
 
 
 # ---------------------------------------------------------------- Bambu Lab account
-@tool()
+@tool(_flag("UBMCP_ALLOW_CLOUD"))
 def cloud_login(email: str, code: str = "", region: str = "global") -> dict:
     """Log in to the user's Bambu Lab account, for filament_inventory. Without code, Bambu Lab emails a login code
     to that address: ask the user for it, then call again with code. No password is used. The token is kept in
-    ~/.config/unofficial-bambu-mcp/cloud.json, readable by the user only, and is never shown. region: global | china."""
+    ~/.config/officina-bambu-mcp/cloud.json, readable by the user only, and is never shown. region: global | china."""
     email = email.strip()
     if not code.strip():
         cloud.request_code(email, region)
@@ -206,7 +225,7 @@ def cloud_login(email: str, code: str = "", region: str = "global") -> dict:
             "expires": time.strftime("%Y-%m-%d", time.localtime(expires)) if expires else None}
 
 
-@tool()
+@tool(_flag("UBMCP_ALLOW_CLOUD"))
 def cloud_logout() -> dict:
     """Forget the Bambu Lab login kept by cloud_login."""
     return {"logged_out": cloud.logout()}
@@ -235,7 +254,7 @@ def _spool_place(h):
     return place
 
 
-@tool()
+@tool(_flag("UBMCP_ALLOW_CLOUD"))
 def filament_inventory(language: str = "en") -> dict:
     """Every spool in the Filament Manager of the user's Bambu Lab account (the list Bambu Studio 2.9+ and Bambu
     Handy show), not only the ones in the AMS: brand, material, name, color (hex; for Bambu filaments also the color's
@@ -1006,12 +1025,10 @@ def set_object_setting(object: str, key: str, value: str) -> dict:
     An empty value removes the override."""
     pr = P(True)
     _, o = pr.find(object)
-    if pr.key_kind(key) not in ("process", None):
-        raise ValueError(f"'{key}' is a {pr.key_kind(key)} setting: use set_setting")
     if value == "":
         o.settings.pop(key, None)
     else:
-        o.settings[key] = value
+        o.settings.update(_checked(pr, {key: value}, "for one object"))
     return {"name": o.name, "settings": o.settings}
 
 
@@ -1171,10 +1188,170 @@ def get_setting(key: str) -> dict:
     cfg = pr.config()
     kind = pr.key_kind(key)
     if key not in cfg and kind is None:
-        close = [k for k in cfg if key.lower() in k.lower()][:15]
-        raise ValueError(f"unknown setting '{key}'. Similar: {close}")
+        raise _unknown(key, cfg)
     value = pr.slot_values(key, cfg) if kind == "filament" else cfg.get(key)
-    return {"key": key, "kind": kind, "value": value, "overridden": key in pr.overrides}
+    res = {"key": key, "kind": kind, "value": value, "overridden": key in pr.overrides}
+    known = catalog.get(key)
+    return {**catalog.describe(key, known, full=True), **res} if known else res
+
+
+def _unknown(key, cfg):
+    close = [k for k in cfg if key.lower() in k.lower()][:15]
+    try:
+        close = close or [k for k, _ in catalog.search(key)[:15]]
+    except catalog.CatalogError:
+        pass
+    return ValueError(f"unknown setting '{key}'. Similar: {close}")
+
+
+def _checked(pr, settings, where):
+    """Settings of an object, a part or a height band: only process parameters, with values Bambu Studio accepts."""
+    out = {}
+    for k, v in settings.items():
+        if pr.key_kind(k) not in ("process", None):
+            raise ValueError(f"'{k}' is a {pr.key_kind(k)} setting and cannot change {where}: use set_setting")
+        if pr.key_kind(k) is None and catalog.get(k) is None:
+            raise _unknown(k, pr.config())
+        out[k] = catalog.check(k, v)
+    return out
+
+
+NOT_BY_HAND = {
+    "filament_map": "use set_filament_nozzle", "filament_map_mode": "use set_filament_nozzle",
+    "flush_volumes_matrix": "use set_purge_volumes", "flush_multiplier": "use set_purge_volumes",
+    "filament_colour": "use set_filament", "filament_settings_id": "use set_filament",
+    "printer_settings_id": "use set_printer", "print_settings_id": "use set_printer(process=...)",
+    "wipe_tower_x": "use set_plate_settings", "wipe_tower_y": "use set_plate_settings",
+    "different_settings_to_system": "it is worked out from the changes", "filament_self_index": "it is worked out",
+    "post_process": "it would run a program on this computer; set it in Bambu Studio if you need it"}
+
+
+@tool()
+def find_parameters(query: str = "", kind: str = "", page: str = "", changed: bool = False, limit: int = 40) -> dict:
+    """Look among ALL the parameters of the installed Bambu Studio (over 550). query: words in English or in Bambu
+    Studio's language, in the key, the name or the explanation ('ironing', 'velocità ponte'); kind: process |
+    filament | machine; page: a page or group of Bambu Studio's settings ('Quality', 'Support', 'Ironing').
+    Everything empty: how many there are per page. changed=True: only those changed in the open project.
+    Gives key, name, where it is in Bambu Studio and, with a project open, the value now. parameter_info explains one."""
+    if kind and kind not in presets.KINDS:
+        raise ValueError(f"kind must be one of {', '.join(presets.KINDS)}")
+    pr = S.project
+    if not (query or kind or page or changed):
+        pages = {}
+        for d in catalog.parameters().values():
+            if d.get("kind"):
+                name = f"{d['kind']}: {catalog.tr(d['page']) if d.get('page') else 'not shown in Bambu Studio by page'}"
+                pages[name] = pages.get(name, 0) + 1
+        return {"bambu_studio": catalog.load()["version"], "parameters": sum(pages.values()), "per_page": pages}
+    if changed and pr is None:
+        raise ValueError("no project open: there is nothing changed")
+    cfg = pr.config() if pr else {}
+    hits = [(k, d) for k, d in catalog.search(query, kind, page) if d.get("kind") and (not changed or k in pr.overrides)]
+    rows = []
+    for k, d in hits[:max(1, limit)]:
+        row = catalog.describe(k, d)
+        if k in cfg:
+            v = pr.slot_values(k, cfg) if d["kind"] == "filament" else cfg[k]
+            row["value"] = _compact(v)
+            if k in pr.overrides:
+                row["changed"] = True
+        rows.append(row)
+    res = {"found": len(hits), "parameters": rows}
+    if len(hits) > len(rows):
+        res["more"] = len(hits) - len(rows)
+    return res
+
+
+def _compact(v):
+    if isinstance(v, list) and v and all(x == v[0] for x in v):
+        v = v[0]
+    text = v if isinstance(v, str) else None
+    return f"{text[:80]}... ({len(text)} characters)" if text and len(text) > 100 else v
+
+
+@tool()
+def parameter_info(key: str) -> dict:
+    """Everything about one Bambu Studio parameter: name, explanation, page, unit, limits, choices, default and, with
+    a project open, its value, the preset's value and whether it was changed."""
+    d = catalog.parameters().get(key)
+    if d is None:
+        raise _unknown(key, S.project.config() if S.project else {})
+    res = catalog.describe(key, d, full=True)
+    if S.project:
+        pr = S.project
+        cfg = pr.config()
+        if key in cfg:
+            res["value"] = pr.slot_values(key, cfg) if d.get("kind") == "filament" else cfg[key]
+            res["changed"] = key in pr.overrides
+        kind = d.get("kind")
+        if kind in ("process", "machine"):
+            res["preset_value"] = presets.settings(kind, pr.process if kind == "process" else pr.machine).get(key)
+        elif kind == "filament":
+            res["preset_value"] = [presets.settings("filament", n).get(key) for n, _ in pr.filaments]
+    return res
+
+
+@tool()
+def change_settings(settings: dict, slot: int = 0, nozzle: int = 0) -> dict:
+    """Change several parameters of the project at once, e.g. {"wall_loops": "5", "sparse_infill_density": "40%"}.
+    slot: for filament parameters, the filament slot (0 = all). nozzle: 1 = left, 2 = right, 0 = both, as in
+    set_setting. All or nothing: with one wrong key or value nothing changes and the answer says what is accepted.
+    null puts a parameter back to its preset value."""
+    if not settings:
+        raise ValueError('give the settings, e.g. {"wall_loops": "5"}')
+    pr = P(True)
+    before, res, errors = dict(pr.overrides), {}, []
+    for k, v in settings.items():
+        try:
+            if v is None:
+                if k not in pr.config():
+                    raise _unknown(k, pr.config())
+                pr.overrides.pop(k, None)
+                res[k] = {"value": _compact(pr.config().get(k)), "back_to_preset": True}
+                continue
+            r = _set(pr, k, v, slot, nozzle)
+            res[k] = {"previous": _compact(r["previous"]), "value": _compact(r["value"]),
+                      **{x: r[x] for x in ("warning", "pressure_advance_note") if x in r}}
+        except ValueError as e:
+            errors.append(str(e))
+    if errors:
+        pr.overrides = before
+        raise ValueError("nothing was changed. " + " | ".join(errors))
+    return {"changed": res}
+
+
+@tool()
+def set_filament_nozzle(nozzles: dict[str, int] | None = None, automatic: bool = False) -> dict:
+    """Two-nozzle printers (X2D, H2D, H2C): which nozzle prints each filament. nozzles: {"1": 1, "2": 2} = filament
+    slot -> 1 (left) or 2 (right); slots left out keep theirs. automatic=True: Bambu Studio chooses, to purge less.
+    On the X2D the left nozzle is the main one (direct drive, whole plate); the right one is slower and does not reach
+    the left edge of the plate."""
+    pr = P(True)
+    if pr.info["extruders"] < 2:
+        raise ValueError(f"{pr.machine} has one nozzle")
+    n = len(pr.filaments)
+    for pl in pr.plates:
+        pl.nozzle_mode, pl.nozzles = None, None
+    if automatic:
+        pr.nozzle_mode = AUTO_NOZZLE
+    else:
+        new = dict(enumerate(pr.nozzle_map()[1], start=1))
+        for k, v in (nozzles or {}).items():
+            if not str(k).isdigit() or not 1 <= int(k) <= n or v not in (1, 2):
+                raise ValueError(f"nozzles is {{slot 1..{n}: 1 (left) or 2 (right)}}: got {k}: {v}")
+            new[int(k)] = v
+        pr.nozzles, pr.nozzle_mode = new, "Manual"
+    mode, chosen = pr.nozzle_map()
+    res = {"mode": "by hand" if mode in MANUAL_NOZZLES else "automatic"}
+    if mode in MANUAL_NOZZLES:
+        res["nozzles"] = {f"filament {i + 1}": NOZZLE_NAMES[x] for i, x in enumerate(chosen)}
+        out = pr.out_of_nozzle_reach()
+        if out:
+            res["warning"] = f"outside the area the right or left nozzle reaches: {out}: move them (see arrange, move_object)"
+        ams = set(chosen)
+        if len(ams) > 1:
+            res["note"] = "one AMS feeds one nozzle: each nozzle's filaments must be in an AMS (or spool) connected to it"
+    return res
 
 
 PA_KEYS = ("pressure_advance", "enable_pressure_advance")
@@ -1187,21 +1364,39 @@ PLATE_TEMP = {"Cool Plate": "cool_plate_temp", "Engineering Plate": "eng_plate_t
 
 
 @tool()
-def set_setting(key: str, value: str, slot: int = 0) -> dict:
+def set_setting(key: str, value: str, slot: int = 0, nozzle: int = 0) -> dict:
     """Override a project setting. For filament settings (temperatures, plate temperatures...) slot = filament
-    slot (0 = all slots). Values are Bambu Studio strings, e.g. '0.16', '15%', '65'. Useful keys:
+    slot (0 = all slots). nozzle (two-nozzle printers): 1 = left, 2 = right, for speeds and accelerations that have
+    a value per nozzle; 0 = both. Keys and values are checked: find_parameters finds them.
+    Values are Bambu Studio strings, e.g. '0.16', '15%', '65'. Useful keys:
     layer_height, wall_loops, sparse_infill_density, top_shell_layers, enable_support, brim_type,
     initial_layer_speed, ironing_type, textured_plate_temp(_initial_layer) for Textured PEI,
     hot_plate_temp(_initial_layer) for the smooth/High Temp plate, nozzle_temperature(_initial_layer),
     close_fan_the_first_x_layers, print_sequence ('by object'), curr_bed_type ('Textured PEI Plate')."""
-    pr = P(True)
+    return _set(P(True), key, value, slot, nozzle)
+
+
+def _set(pr, key, value, slot=0, nozzle=0):
     cfg = pr.config()
-    if key not in cfg:
-        close = [k for k in cfg if key.lower() in k.lower()][:15]
-        raise ValueError(f"unknown setting '{key}'. Similar: {close}")
     kind = pr.key_kind(key)
-    cur = pr.slot_values(key, cfg) if kind == "filament" else cfg[key]
-    if isinstance(cur, list):
+    if key in NOT_BY_HAND:
+        raise ValueError(f"'{key}' is not changed this way: {NOT_BY_HAND[key]}")
+    if key not in cfg and catalog.get(key) is None:
+        raise _unknown(key, cfg)
+    value = catalog.check(key, value)
+    cur = pr.slot_values(key, cfg) if kind == "filament" else cfg.get(key)
+    if cur is None:                              # newer than the presets: the project gets it as Bambu Studio writes it
+        kind_of_value = (catalog.get(key) or {}).get("type", "")
+        n = len(pr.filaments) if kind == "filament" else 1
+        cur = [(catalog.get(key) or {}).get("default", value)] * n if kind_of_value.endswith("s") else ""
+    if nozzle:
+        rows = cfg.get({"process": "print_extruder_id", "machine": "printer_extruder_id"}.get(kind, "")) or []
+        if nozzle not in (1, 2) or pr.info["extruders"] < 2:
+            raise ValueError("nozzle is 1 (left) or 2 (right), only for two-nozzle printers")
+        if not isinstance(cur, list) or len(cur) != len(rows):
+            raise ValueError(f"'{key}' does not have a value per nozzle")
+        pr.overrides[key] = [value if str(r) == str(nozzle) else c for c, r in zip(cur, rows, strict=True)]
+    elif isinstance(cur, list):
         new = list(cur)
         if kind == "filament" and slot:
             if not 1 <= slot <= len(pr.filaments):
@@ -1228,6 +1423,8 @@ def set_setting(key: str, value: str, slot: int = 0) -> dict:
 def reset_setting(key: str) -> dict:
     """Drop an override: the setting goes back to the preset value."""
     pr = P(True)
+    if key not in pr.overrides and key not in pr.config():
+        raise _unknown(key, pr.config())
     pr.overrides.pop(key, None)
     return {"key": key, "value": pr.config().get(key)}
 
@@ -1269,6 +1466,7 @@ def set_purge_volumes(volumes: list[dict] | None = None, matrix: list[list[float
     n = len(pr.filaments)
     if reset:
         pr.flush_set, pr.flush_multiplier = {}, None
+        pr.flush_second, pr.flush_multiplier_second = {}, None
     cols = [c for _, c in pr.filaments]
     todo = []
     if matrix is not None:
@@ -1287,10 +1485,11 @@ def set_purge_volumes(volumes: list[dict] | None = None, matrix: list[list[float
         if not 0 <= vol <= MAX_PURGE:
             raise ValueError(f"a purge volume is 0..{MAX_PURGE} mm³: got {vol:g} for {i} → {j}")
         pr.flush_set[(i, j)] = (vol, cols[i - 1], cols[j - 1])
+        pr.flush_second.pop((i, j), None)            # the same for both nozzles
     if multiplier:
         if not 0 < multiplier <= MAX_PURGE_MULTIPLIER:
             raise ValueError(f"multiplier is 0..{MAX_PURGE_MULTIPLIER:g}")
-        pr.flush_multiplier = float(multiplier)
+        pr.flush_multiplier, pr.flush_multiplier_second = float(multiplier), None
     res = _purge_table(pr)
     if n < 2:
         res["note"] = "one filament: nothing is purged"
@@ -1522,6 +1721,8 @@ def reprint_objects(objects: list[str], brim: bool = True, name: str = "", slice
     t = Project(name or f"{pr.name} reprint", pr.machine, pr.process, list(pr.filaments))
     t.overrides = copy.deepcopy(pr.overrides)
     t.flush_set, t.flush_multiplier = dict(pr.flush_set), pr.flush_multiplier
+    t.flush_second, t.flush_multiplier_second = dict(pr.flush_second), pr.flush_multiplier_second
+    t.nozzles, t.nozzle_mode = dict(pr.nozzles), pr.nozzle_mode
     for o in picked:
         c = copy.deepcopy(o)
         c.uid = None
@@ -1612,8 +1813,13 @@ def send_to_printer(plate: int = 1, via: str = "auto", ams_slots: list[int] | No
         raise ValueError(f"plate {plate} is empty")
     if via not in ("auto", "lan", "bambu_connect", "bambu_studio", "file"):
         raise ValueError("via must be auto, lan, bambu_connect, bambu_studio or file")
+    if via == "lan" and not commands_allowed():
+        raise ValueError(NO_COMMANDS + "Use via='bambu_studio' or 'bambu_connect': the user presses Print there")
     used = sorted({f for o in pl.objects for f in o.filaments()})
     mapping = None
+    if via == "lan" and pr.info["extruders"] > 1:
+        raise ValueError("starting a print directly on a two-nozzle printer is not supported: the request does not say "
+                         "which nozzle prints each filament. Use via='bambu_studio' or 'bambu_connect'")
     if via == "lan":            # check the printer and the AMS before the slow export: what is missing fails fast
         rep, _ = printer.status(max_age=5)
         st = printer.summarize(rep)
@@ -1661,6 +1867,15 @@ def send_to_printer(plate: int = 1, via: str = "auto", ams_slots: list[int] | No
            "warnings": st.get("warnings", []),
            "filaments": [{"slot": k, "preset": pr.filaments[k - 1][0], "color": pr.filaments[k - 1][1]}
                          for k in used if k <= len(pr.filaments)]}
+    if pr.info["extruders"] > 1:
+        done = threemf.sliced_nozzles(out)
+        for f in res["filaments"]:
+            f["nozzle"] = NOZZLE_NAMES.get(done.get(f["slot"]), "unknown")
+        mode, wanted = pr.nozzle_map(pl)
+        wrong = [k for k in used if mode in MANUAL_NOZZLES and k <= len(wanted) and done.get(k) != wanted[k - 1]]
+        if wrong:
+            raise ValueError(f"Bambu Studio put filament(s) {wrong} on another nozzle than the one chosen: the file "
+                             f"{out} was not handed over")
     target = via
     if via == "auto":
         target = "bambu_connect" if studio.bambu_connect() else "bambu_studio"
@@ -1689,7 +1904,7 @@ def send_to_printer(plate: int = 1, via: str = "auto", ams_slots: list[int] | No
     return res
 
 
-@tool()
+@tool(commands_allowed())
 def skip_objects(ids: list[int], confirm: str = "") -> dict:
     """Stop printing some objects of the print running now, e.g. a part that came off the plate. It CANNOT be undone.
     ids: the objects' ids as the printer knows them (identify_id; Bambu Handy's skip list, or printer_status
@@ -1742,7 +1957,7 @@ def _ams_step(slot, confirm, code, label):
     return res
 
 
-@tool()
+@tool(commands_allowed())
 def ams_load(slot: int, confirm: str = "") -> dict:
     """Load the filament of an AMS slot into the nozzle, like Load in Bambu Studio's Device tab: the nozzle heats,
     the filament loaded now (if any) goes back to its slot, the new one comes in and is purged. slot: as in
@@ -1756,7 +1971,7 @@ def ams_load(slot: int, confirm: str = "") -> dict:
     return _ams_step(slot, confirm, f"load {slot}", f"load AMS slot {slot}")
 
 
-@tool()
+@tool(commands_allowed())
 def ams_unload(confirm: str = "") -> dict:
     """Unload the filament in the nozzle back to its AMS slot, like Unload in Bambu Studio's Device tab (the nozzle
     heats). Only when the printer is not printing. First call without confirm: nothing is sent, the answer gives
@@ -1779,6 +1994,7 @@ def printer_status() -> dict:
     rep, serial = printer.status()
     out = printer.summarize(rep)
     out["printer"] = f"...{serial[-4:]}"
+    out["next"] = "printer_data shows everything else the printer reports"
     job = out.get("job") or ""
     expected = []
     if S.project and job and job.rsplit(".", 1)[0] == S.project.name:
@@ -1798,6 +2014,27 @@ def printer_status() -> dict:
     if warnings:
         out["warnings"] = warnings
     return out
+
+
+@tool()
+def printer_data(query: str = "", limit: int = 120) -> dict:
+    """EVERYTHING the printer reports, not only the summary of printer_status: each value with its path, e.g.
+    'device.extruder.info.0.temp'. query: words the path must contain ('fan', 'ams tray', 'nozzle', 'xcam'); empty =
+    the sections and how many values each has. Read-only; works in cloud mode. Serial numbers, spool ids, network
+    addresses and camera links are left out."""
+    rep, _ = printer.status()
+    flat = printer.flatten(rep)
+    words = query.lower().split()
+    if not words:
+        sections = {}
+        for k in flat:
+            sections[k.split(".")[0]] = sections.get(k.split(".")[0], 0) + 1
+        return {"values": len(flat), "sections": sections}
+    hits = {k: v for k, v in flat.items() if all(w in k.lower() for w in words)}
+    res = {"found": len(hits), "data": dict(list(hits.items())[:max(1, limit)])}
+    if len(hits) > limit:
+        res["more"] = len(hits) - limit
+    return res
 
 
 @tool()
@@ -1870,7 +2107,7 @@ def download_printer_file(name: str = "latest", kind: str = "timelapse") -> list
     return [res]
 
 
-@tool()
+@tool(commands_allowed())
 def delete_printer_files(kind: str, names: list[str] | None = None, older_than_days: int = 0,
                          confirm: str = "") -> dict:
     """Free space on the printer's SD card: delete timelapse videos (with their thumbnails), files of past prints
@@ -2204,6 +2441,10 @@ def edit_preset(kind: str, name: str, values: dict) -> dict:
     (Standard / High Flow nozzle); null removes the key, so the value comes from the parent preset again.
     Bambu system presets are read-only: save a user preset from them first. Bambu Studio sees the change after it
     restarts, and uploads it to your Bambu cloud if the preset is there."""
+    if "post_process" in values:
+        raise ValueError(f"'post_process' is not changed this way: {NOT_BY_HAND['post_process']}")
+    values = {k: v if v is None else [catalog.check(k, x) for x in v] if isinstance(v, list) else catalog.check(k, v)
+              for k, v in values.items()}
     res = user_presets.edit(user_presets.kind(kind), name, values)
     if any(k in values for k in PA_KEYS):
         res["pressure_advance_note"] = PA_NOTE
@@ -2606,9 +2847,7 @@ def add_modifier(object: str, settings: dict[str, str] | None = None, kind: str 
     settings = settings or {}
     if kind == "modifier" and not settings:
         raise ValueError("a modifier needs settings, e.g. {'sparse_infill_density': '100%'}")
-    for k in settings:
-        if pr.key_kind(k) not in ("process", None):
-            raise ValueError(f"'{k}' is a {pr.key_kind(k)} setting and cannot change inside a modifier")
+    settings = _checked(pr, settings, "inside a modifier")
     lo, hi = o.bbox()
     c = (lo + hi) / 2
     h = hi[2] - lo[2]
@@ -2745,9 +2984,7 @@ def _range_value(pr, key, v):
         if not 0 <= f <= len(pr.filaments):
             raise ValueError(f"filament must be a slot 1..{len(pr.filaments)} (0 = the object's)")
         return str(f)
-    if pr.key_kind(key) not in ("process", None):
-        raise ValueError(f"'{key}' is a {pr.key_kind(key)} setting: it cannot change by height")
-    return str(v)
+    return _checked(pr, {key: v}, "by height")[key]
 
 
 @tool()
@@ -2855,6 +3092,7 @@ def _standalone(name, slot, objs, overrides, positions=None):
         raise ValueError(f"filament must be a slot 1..{len(base.filaments)}")
     fil = base.filaments[slot - 1]
     t = Project(name, base.machine, base.process, [fil])
+    t.nozzles, t.nozzle_mode = {1: base.nozzle_map()[1][slot - 1]}, base.nozzle_mode
     for k, v in base.overrides.items():              # keep this slot's filament tweaks (e.g. plate temperature)
         if t.key_kind(k) == "filament" and isinstance(v, list) and len(v) >= slot:
             t.overrides[k] = [v[slot - 1]]

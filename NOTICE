@@ -1,0 +1,11 @@
+officina-bambu-mcp
+
+Fork of unofficial-bambu-mcp by Daniele Finocchiaro (MIT), https://github.com/danielefinocchiaro/unofficial-bambu-mcp
+
+Ideas for the switches that keep printer commands off and for checking the printer's certificate come from
+bambulab-mcp-v2 by Jonathan Hornung (MIT), https://github.com/JohnnyTheTank/bambulab-mcp-v2. No code was copied.
+
+tests/x2d_report.json is a shortened X2D report, with identifiers replaced, from the tests of ha-bambulab by
+Greg Hesp and contributors (MIT), https://github.com/greghesp/ha-bambulab
+
+Bambu Studio is by Bambu Lab (AGPL-3.0). None of its source or profiles is in this repository.

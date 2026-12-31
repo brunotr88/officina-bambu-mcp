@@ -27,7 +27,7 @@ async def call(s, tool, args=None, show=1200):
 
 async def main(a):
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    params = StdioServerParameters(command="uv", args=["run", "--directory", here, "unofficial-bambu-mcp"],
+    params = StdioServerParameters(command="uv", args=["run", "--directory", here, "officina-bambu-mcp"],
                                    env={**os.environ, "UBMCP_DIR": os.path.join(here, "tests", "out")})
     async with stdio_client(params) as (r, w), ClientSession(r, w) as s:
         await s.initialize()

@@ -6,11 +6,10 @@ import ftplib
 import hashlib
 import os
 import re
-import ssl
 import time
 from contextlib import contextmanager
 
-from . import printer
+from . import printer, tls
 
 FOLDERS = {"timelapse": "/timelapse", "prints": "/cache", "thumbnails": "/timelapse/thumbnail"}
 _MONTHS = {m: i for i, m in enumerate(("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov",
@@ -21,10 +20,11 @@ _LIST = re.compile(r"^([-d])\S+\s+\d+\s+\S+\s+\S+\s+(\d+)\s+(\w{3})\s+(\d+)\s+(\
 class _FTPS(ftplib.FTP_TLS):
     """Implicit FTPS; data connections reuse the control connection's TLS session, as the printer requires."""
 
+    serial = ""
+
     def connect(self, host="", port=990, timeout=15, source_address=None):
         self.host, self.port, self.timeout = host, port, timeout
-        raw = ftplib.socket.create_connection((host, port), timeout)
-        self.sock = self.context.wrap_socket(raw, server_hostname=host)
+        self.sock = tls.wrap(ftplib.socket.create_connection((host, port), timeout), self.serial, self.context)
         self.af = self.sock.family
         self.file = self.sock.makefile("r", encoding=self.encoding)
         self.welcome = self.getresp()
@@ -32,7 +32,7 @@ class _FTPS(ftplib.FTP_TLS):
 
     def ntransfercmd(self, cmd, rest=None):
         conn, size = ftplib.FTP.ntransfercmd(self, cmd, rest)
-        return self.context.wrap_socket(conn, server_hostname=self.host, session=self.sock.session), size
+        return tls.wrap(conn, self.serial, self.context, self.sock.session), size
 
     def storbinary(self, cmd, fp, blocksize=65536, callback=None, rest=None):
         """Upload without the TLS shutdown at the end, which the printer never answers."""
@@ -43,18 +43,12 @@ class _FTPS(ftplib.FTP_TLS):
         return self.voidresp()
 
 
-def tls_context():
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE                   # the printer uses a self-signed certificate
-    return ctx
-
-
 @contextmanager
 def session(serial=None):
     """A logged-in connection to the printer's SD card."""
     s, code = printer.credentials(serial)
-    f = _FTPS(context=tls_context())
+    f = _FTPS(context=tls.context())
+    f.serial = s
     try:
         f.connect(printer.address(s))
         f.login("bblp", code)
